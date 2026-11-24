@@ -114,13 +114,22 @@ cursor line as far as `concealcursor` allows (the default `""` shows it in every
 mode). Code-cell comments are untouched, and the buffer text and the saved
 notebook do not change. Needs the `python`, `markdown` and `markdown_inline`
 treesitter parsers and treesitter highlighting on the buffer. Call `setup()` at
-startup, before the first Python buffer is highlighted.
+startup, before the first Python buffer is highlighted; turning it off again
+takes a restart.
 
 - The cells use the markdown grammar under the name `ipynb_markdown`, which
   inherits the markdown highlights and injections but has no folds query, so
   treesitter folds (`vim.treesitter.foldexpr()`) stay those of the Python code.
   Highlight groups such as `@markup.heading.1.ipynb_markdown` link to the
   colorscheme's `.markdown` variants.
+- All markdown cells form one combined document. A construct left open in one
+  cell (a ``` fence without its closing fence, `<!--` without `-->`, `<pre>`,
+  `<script>` or `<style>` blocks, indented code) carries on into the later
+  markdown cells until it closes, and briefly does so while typing a fence.
+  Code cells keep their own highlighting.
+- The combined injection makes treesitter rescan the whole tree for injections
+  on each parse of every Python buffer, plain `.py` files included: about 2 ms
+  per 1000 lines per edit.
 
 [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim)
 renders the cells with a handler for `ipynb_markdown` and `python` in its
