@@ -163,7 +163,7 @@ _VOID_TAGS: frozenset[str] = frozenset({"br", "col", "hr", "img"})
 _ALLOWED_ATTRS: frozenset[str] = frozenset(
     {
         "align", "alt", "border", "class", "colspan", "dir", "display", "height",
-        "href", "id", "rel", "rowspan", "scope", "src", "target", "title",
+        "href", "id", "rel", "rowspan", "scope", "src", "style", "target", "title",
         "valign", "width", "xmlns",
     }
 )
@@ -171,6 +171,32 @@ _URL_ATTRS: frozenset[str] = frozenset({"href", "src"})
 _SAFE_DATA_IMAGE_RE = re.compile(
     r"^data:image/(png|jpeg|jpg|gif|webp|bmp|svg\+xml)\s*;", re.IGNORECASE
 )
+# Inline styles keep layout and color only: no positioning, no url(), no expressions.
+_SAFE_CSS_PROPS: frozenset[str] = frozenset(
+    {
+        "background-color", "border", "border-collapse", "border-radius", "color",
+        "display", "font-size", "font-style", "font-weight", "height", "margin",
+        "margin-bottom", "margin-left", "margin-right", "margin-top", "max-height",
+        "max-width", "min-width", "padding", "padding-bottom", "padding-left",
+        "padding-right", "padding-top", "text-align", "text-decoration",
+        "vertical-align", "white-space", "width",
+    }
+)
+_SAFE_CSS_VALUE_RE = re.compile(r"^[#\w\s.,%()+-]+$")
+
+
+def _sanitize_style(style: str) -> str:
+    safe: list[str] = []
+    for decl in style.split(";"):
+        prop, sep, value = decl.partition(":")
+        prop, value = prop.strip().lower(), value.strip()
+        if not sep or prop not in _SAFE_CSS_PROPS or not _SAFE_CSS_VALUE_RE.match(value):
+            continue
+        lowered = value.lower()
+        if "url" in lowered or "expression" in lowered:
+            continue
+        safe.append(f"{prop}: {value}")
+    return "; ".join(safe)
 
 
 def _is_safe_url(url: str, *, allow_data_image: bool = False) -> bool:
@@ -187,7 +213,9 @@ def _is_safe_url(url: str, *, allow_data_image: bool = False) -> bool:
     return True
 
 
-def _format_safe_attrs(tag: str, attrs: list[tuple[str, str | None]]) -> str:
+def _format_safe_attrs(
+    tag: str, attrs: list[tuple[str, str | None]], asset_token: str | None = None
+) -> str:
     safe_attrs: list[str] = []
     for name, value in attrs:
         aname = name.lower()
@@ -197,15 +225,22 @@ def _format_safe_attrs(tag: str, attrs: list[tuple[str, str | None]]) -> str:
         allow_img = tag == "img" and aname == "src"
         if aname in _URL_ATTRS and not _is_safe_url(val, allow_data_image=allow_img):
             continue
+        if aname == "style":
+            val = _sanitize_style(val)
+            if not val:
+                continue
+        if allow_img and asset_token is not None:
+            val = _rewrite_asset_url(val, asset_token)
         safe_attrs.append(f' {aname}="{html.escape(val, quote=True)}"')
     return "".join(safe_attrs)
 
 
 class _AllowlistSanitizer(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, asset_token: str | None = None) -> None:
         super().__init__(convert_charrefs=False)
         self.out: list[str] = []
         self._drop_stack: list[str] = []
+        self._asset_token = asset_token
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
@@ -214,7 +249,7 @@ class _AllowlistSanitizer(HTMLParser):
             return
         if self._drop_stack or t not in _ALLOWED_TAGS:
             return
-        self.out.append(f"<{t}{_format_safe_attrs(t, attrs)}>")
+        self.out.append(f"<{t}{_format_safe_attrs(t, attrs, self._asset_token)}>")
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
@@ -246,9 +281,12 @@ class _AllowlistSanitizer(HTMLParser):
             self.out.append(f"&#{name};")
 
 
-def sanitize_html(raw_html: str) -> str:
-    """Sanitize untrusted HTML using an allowlist HTMLParser."""
-    parser = _AllowlistSanitizer()
+def sanitize_html(raw_html: str, asset_token: str | None = None) -> str:
+    """Sanitize untrusted HTML using an allowlist HTMLParser.
+
+    With asset_token set, relative img sources are routed through /asset.
+    """
+    parser = _AllowlistSanitizer(asset_token)
     parser.feed(raw_html)
     parser.close()
     return "".join(parser.out)
@@ -362,6 +400,19 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _HR_RE = re.compile(r"^\s*([-*_])(?:\s*\1){2,}\s*$")
 _UL_RE = re.compile(r"^\s*[-*+]\s+")
 _OL_RE = re.compile(r"^\s*\d+\.\s+")
+_HTML_BLOCK_RE = re.compile(r"^\s{0,3}</?([A-Za-z][A-Za-z0-9]*)(?:\s|/?>|$)")
+# Tags that may interrupt a paragraph (CommonMark HTML block type 6, trimmed).
+_HTML_BLOCK_TAGS: frozenset[str] = frozenset(
+    {
+        "blockquote", "center", "details", "div", "dl", "figure", "h1", "h2", "h3",
+        "h4", "h5", "h6", "hr", "ol", "p", "pre", "table", "ul",
+    }
+)
+
+
+def _html_block_tag(line: str) -> str | None:
+    match = _HTML_BLOCK_RE.match(line)
+    return match.group(1).lower() if match else None
 
 
 def _split_table_row(line: str) -> list[str]:
@@ -446,6 +497,7 @@ def _starts_block(lines: list[str], i: int) -> bool:
         or re.match(r"^\s*>", line)
         or _UL_RE.match(line)
         or _OL_RE.match(line)
+        or _html_block_tag(line) in _HTML_BLOCK_TAGS
     ):
         return True
     return "|" in line and i + 1 < len(lines) and bool(_TABLE_SEP_RE.match(lines[i + 1]))
@@ -472,6 +524,15 @@ def render_markdown(text: str, token: str = "", *, export: bool = False) -> str:
         if stripped.startswith("$$"):
             frag, i = _consume_math_block(lines, i)
             out.append(frag)
+            continue
+        if _html_block_tag(line):
+            # Raw HTML runs to the next blank line, as in CommonMark; it goes
+            # through the same allowlist sanitizer as HTML outputs.
+            block: list[str] = []
+            while i < n and lines[i].strip():
+                block.append(lines[i])
+                i += 1
+            out.append(sanitize_html("\n".join(block), asset_token=None if export else token))
             continue
         head_m = _HEADING_RE.match(line)
         if head_m:

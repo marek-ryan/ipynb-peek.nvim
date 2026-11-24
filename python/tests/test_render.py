@@ -49,6 +49,50 @@ class TestRenderHelpers(unittest.TestCase):
         self.assertIn('src="data:image/png;base64,AAAA"', clean)
         self.assertIn("<table>", clean)
 
+    def test_sanitize_html_keeps_safe_inline_style_only(self):
+        raw = (
+            '<span style="color:#900; font-weight: bold; position: fixed; top: 0">a</span>'
+            '<div style="background-color: url(https://evil.test/x)">b</div>'
+            '<div style="width: expression(alert(1))">c</div>'
+            '<td style="width: 150px; height: 150px; vertical-align: middle;">d</td>'
+            '<p style="color: red; behavior: url(x.htc)">e</p>'
+            '<p style="color: \\72 ed">f</p>'
+        )
+        clean = render.sanitize_html(raw)
+        self.assertIn('<span style="color: #900; font-weight: bold">', clean)
+        self.assertIn('style="width: 150px; height: 150px; vertical-align: middle"', clean)
+        self.assertIn('<p style="color: red">e</p>', clean)
+        for bad in ("position", "url(", "expression", "behavior", "\\72", "<div style"):
+            self.assertNotIn(bad, clean)
+
+    def test_markdown_html_block_is_sanitized_and_assets_routed(self):
+        md = (
+            "Intro paragraph\n"
+            '<table style="margin: 0;"><tr>\n'
+            '<td><img src="../assets/important.jpg" width="150" style="display: block;" /></td>\n'
+            '<td><h2 style="color:#900;">Note</h2><span>Read <b>this</b></span>'
+            "<script>evil()</script></td>\n"
+            "</tr></table>\n"
+            "\n"
+            "After **bold**"
+        )
+        out = render.render_markdown(md, token="tok")
+        self.assertIn("<p>Intro paragraph</p>", out)
+        self.assertIn('<table style="margin: 0">', out)
+        self.assertIn('src="/asset?path=../assets/important.jpg&amp;token=tok"', out)
+        self.assertIn('<h2 style="color: #900">Note</h2>', out)
+        self.assertIn("<b>this</b>", out)
+        self.assertNotIn("&lt;table", out)
+        self.assertNotIn("evil()", out)
+        self.assertIn("<p>After <strong>bold</strong></p>", out)
+
+        exported = render.render_markdown(md, token="tok", export=True)
+        self.assertIn('src="../assets/important.jpg"', exported)
+
+    def test_markdown_autolink_is_not_an_html_block(self):
+        out = render.render_markdown("<https://example.com> and more")
+        self.assertIn("<p>&lt;https://example.com&gt; and more</p>", out)
+
     def test_image_base64_xss_blocked(self):
         payload = 'AAAA" onload="alert(1)"><script>evil()</script>'
         out = render.render_output(

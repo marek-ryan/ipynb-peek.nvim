@@ -107,6 +107,27 @@ class TestHTTPAndSecurity(unittest.TestCase):
         finally:
             os.unlink(outside.name)
 
+    def test_asset_serves_project_images_only(self):
+        root = self.tmpdir.name
+        os.mkdir(os.path.join(root, ".git"))
+        os.mkdir(os.path.join(root, "assets"))
+        nb_dir = os.path.join(root, "week1")
+        os.mkdir(nb_dir)
+        self.session.notebook_dir = nb_dir
+        for name, body in (("assets/pic.png", b"png"), ("assets/pic.svg", b"<svg/>"), (".env", b"KEY=1")):
+            with open(os.path.join(root, name), "wb") as fh:
+                fh.write(body)
+
+        st, data, _ = self._req("GET", f"/asset?path=../assets/pic.png&token={self.token}")
+        self.assertEqual((st, data), (200, b"png"))
+        st, _, headers = self._req("GET", f"/asset?path=../assets/pic.svg&token={self.token}")
+        self.assertEqual(st, 200)
+        self.assertEqual(headers.get("Content-Security-Policy"), "sandbox")
+        st, _, _ = self._req("GET", f"/asset?path=../.env&token={self.token}")
+        self.assertEqual(st, 403)
+        st, _, _ = self._req("GET", f"/asset?path=../../outside.png&token={self.token}")
+        self.assertEqual(st, 403)
+
     def test_sse_streams_initial_and_cursor_events(self):
         self.session.cmd_render(
             {

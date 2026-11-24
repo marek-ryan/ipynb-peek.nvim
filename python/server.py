@@ -175,6 +175,18 @@ def _reconcile_cells(
     return new_cells, old_to_new
 
 
+def _project_root(path: str) -> str:
+    """Nearest ancestor holding a .git entry, else path itself."""
+    current = path
+    while True:
+        if os.path.exists(os.path.join(current, ".git")):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            return path
+        current = parent
+
+
 def sanitize_filename(name: str) -> str:
     cleaned = _SAFE_FILENAME_RE.sub("_", name).strip("._")
     return cleaned or "notebook"
@@ -1083,21 +1095,27 @@ def make_handler(session: NotebookSession):
                 return
             nb_dir = os.path.realpath(session.notebook_dir)
             candidate = os.path.realpath(os.path.join(nb_dir, rel))
+            ctype, _ = mimetypes.guess_type(candidate)
+            is_image = (ctype or "").startswith("image/")
+            # Images may come from anywhere in the project (e.g. ../assets);
+            # everything else stays inside the notebook's own folder.
+            root = _project_root(nb_dir) if is_image else nb_dir
             try:
-                common = os.path.commonpath([nb_dir, candidate])
+                common = os.path.commonpath([root, candidate])
             except ValueError:
                 self._send_bytes(403, b"Forbidden path", "text/plain; charset=utf-8")
                 return
-            if common != nb_dir or candidate == nb_dir:
+            if common != root or candidate == root:
                 self._send_bytes(403, b"Forbidden path", "text/plain; charset=utf-8")
                 return
             if not os.path.isfile(candidate):
                 self._send_bytes(404, b"Not found", "text/plain; charset=utf-8")
                 return
-            ctype, _ = mimetypes.guess_type(candidate)
             with open(candidate, "rb") as fh:
                 data = fh.read()
-            self._send_bytes(200, data, ctype or "application/octet-stream")
+            # An SVG opened directly in a tab would run its scripts on this origin.
+            headers = {"Content-Security-Policy": "sandbox"} if ctype == "image/svg+xml" else None
+            self._send_bytes(200, data, ctype or "application/octet-stream", headers)
 
         def _write_sse(self, event: str, data: str) -> None:
             lines = [f"event: {event}"] + [f"data: {part}" for part in data.split("\n")]
