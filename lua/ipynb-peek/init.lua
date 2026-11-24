@@ -28,7 +28,8 @@ M.config = {
   sync_debounce_ms = 150,
   startup_timeout_ms = 10000,
   inline_status = true,
-  --- "default" (vim.ui.open), command table like { "surf" }, or false (headless/SSH).
+  --- "default" (vim.ui.open), command table like { "surf" } or { "chromium", "--app={url}" }
+  --- ("{url}" is replaced, otherwise the URL is appended), or false (headless/SSH).
   browser = "default",
   keymaps = {
     open = "<leader>jo",

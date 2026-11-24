@@ -8,6 +8,23 @@ describe("browser.command", function()
     assert.are.same({ "surf", "-z", "1.2" }, pref)
   end)
 
+  it("substitutes {url} in place instead of appending", function()
+    local url = "http://127.0.0.1:9999/?token=a%2Fb"
+    local pref = { "chromium", "--app={url}", "--new-window" }
+    assert.are.same(
+      { "chromium", "--app=" .. url, "--new-window" },
+      browser.command(url, pref)
+    )
+    assert.are.same({ "chromium", "--app={url}", "--new-window" }, pref)
+  end)
+
+  it("substitutes every placeholder occurrence", function()
+    assert.are.same(
+      { "open-with", "{x}", "u=http://h/", "http://h/" },
+      browser.command("http://h/", { "open-with", "{x}", "u={url}", "{url}" })
+    )
+  end)
+
   it("returns nil for default or false preference", function()
     assert.is_nil(browser.command("http://127.0.0.1:1/", "default"))
     assert.is_nil(browser.command("http://127.0.0.1:1/", false))

@@ -45,7 +45,7 @@ require("ipynb-peek").setup({
   sync_debounce_ms = 150,
   startup_timeout_ms = 10000,
   inline_status = true,      -- sign-column icons (● ✓ ✗ ~) + virtual text ("[2] 0.4s  ⚠ stale (← #1: lr)")
-  browser = "default",       -- "default" (vim.ui.open), { "surf" } (custom command), or false (headless/SSH)
+  browser = "default",       -- "default" (vim.ui.open), { "surf" } or { "chromium", "--app={url}" } (custom command), or false (headless/SSH)
   text_objects = {},         -- false to disable; defaults: ic/ac, ]c/[c, ]e/[e, ]s/[s
   keymaps = {
     open = "<leader>jo",
