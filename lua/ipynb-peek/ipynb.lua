@@ -326,8 +326,8 @@ local function pretty_json(val, level)
   if is_empty_dict(val) then
     return "{}"
   end
-  local pad = string.rep("  ", level)
-  local child_pad = string.rep("  ", level + 1)
+  local pad = string.rep(" ", level)
+  local child_pad = string.rep(" ", level + 1)
 
   if is_json_array(val) then
     if #val == 0 then
