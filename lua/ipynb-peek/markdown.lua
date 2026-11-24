@@ -2,7 +2,8 @@
 --- injected into their "# " comment lines, plain text loses the comment color
 --- and the "# " prefix is concealed. Buffer text and the saved notebook are
 --- untouched. Queries live in extras/markdown-cells and join the runtimepath
---- only when this is enabled.
+--- only when this is enabled; the injection itself goes only into the parsers
+--- of notebook buffers.
 local cells = require("ipynb-peek.cells")
 
 local M = {}
@@ -12,6 +13,16 @@ local M = {}
 -- markdown sections and html elements would run on across the code cells.
 local LANG = "ipynb_markdown"
 local ALIASES = { ipynb_markdown = "markdown", ipynb_html = "html" }
+
+-- Each markdown cell's "# " lines become one combined document; the cell
+-- marker contributes only its newline so cells stay separate blocks.
+local CELL_INJECTION = [[
+((comment) @injection.content
+  (#ipynb-peek-markdown? @injection.content)
+  (#ipynb-peek-markdown-range! @injection.content "source")
+  (#set! injection.language "ipynb_markdown")
+  (#set! injection.combined))
+]]
 
 local opts = { conceal_prefix = true }
 local initialized = false
@@ -139,6 +150,22 @@ local function set_window_options(win)
   if vim.wo[win].conceallevel < 2 then
     vim.wo[win][0].conceallevel = 2
   end
+end
+
+--- Creates the python parser of notebook buffer {buf} with the cell injection
+--- added to its injection query. Runs on read, before 'filetype' starts
+--- treesitter, so later get_parser() calls reuse this parser.
+function M.attach(buf)
+  if not initialized then
+    return
+  end
+  register_language()
+  local source = {}
+  for _, file in ipairs(vim.treesitter.query.get_files("python", "injections")) do
+    source[#source + 1] = table.concat(vim.fn.readfile(file), "\n")
+  end
+  source[#source + 1] = CELL_INJECTION
+  vim.treesitter.get_parser(buf, "python", { injections = { python = table.concat(source, "\n") } })
 end
 
 function M.setup(user_opts)

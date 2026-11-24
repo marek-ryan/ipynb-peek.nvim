@@ -114,8 +114,9 @@ cursor line as far as `concealcursor` allows (the default `""` shows it in every
 mode). Code-cell comments are untouched, and the buffer text and the saved
 notebook do not change. Needs the `python`, `markdown` and `markdown_inline`
 treesitter parsers (`html` for HTML blocks) and treesitter highlighting on the
-buffer. Call `setup()` at startup, before the first Python buffer is
-highlighted; turning it off again takes a restart.
+buffer. The injection goes only into the parser of each notebook buffer, set up
+when the notebook is read, so call `setup()` at startup; turning it off again
+takes a restart.
 
 - The cells use the markdown grammar under the name `ipynb_markdown` and their
   HTML blocks the html grammar as `ipynb_html`. Both inherit the highlights and
@@ -130,9 +131,8 @@ highlighted; turning it off again takes a restart.
   markdown cells until it closes, and briefly does so while typing a fence.
   Code cells keep their own highlighting with most colorschemes; one that colors
   `@markup.raw.block` itself also tints the code cells such a construct spans.
-- The combined injection makes treesitter rescan the whole tree for injections
-  on each parse of every Python buffer, plain `.py` files included: about 2 ms
-  per 1000 lines per edit.
+- Each edit in a notebook rescans its tree for injections: about 6 ms per
+  keystroke on a 400-line notebook, against 2 ms without the feature.
 
 [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim)
 renders the cells with handlers for `ipynb_markdown` and `ipynb_html` and

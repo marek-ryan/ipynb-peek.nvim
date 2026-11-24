@@ -1,4 +1,5 @@
 local markdown = require("ipynb-peek.markdown")
+local ipynb = require("ipynb-peek.ipynb")
 
 -- Parsers come from the runtimepath, or from IPYNB_PEEK_PARSER_DIR for local
 -- runs (e.g. ~/.local/share/nvim/site/parser).
@@ -29,6 +30,9 @@ local function make_buffer(name, text)
   local bufnr = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_name(bufnr, vim.fn.tempname() .. name)
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, text or lines)
+  if name == ".ipynb" then
+    markdown.attach(bufnr)
+  end
   vim.treesitter.start(bufnr, "python")
   local parser = vim.treesitter.get_parser(bufnr, "python")
   parser:parse(true)
@@ -98,6 +102,36 @@ describe("markdown cells", function()
     local plain, parser = make_buffer(".py")
     assert.is_nil(parser:children().ipynb_markdown)
     assert.are.same({}, captures_on_row(plain, 1))
+  end)
+
+  it("adds the injection to notebook parsers only", function()
+    for _, file in ipairs(vim.treesitter.query.get_files("python", "injections")) do
+      assert.is_nil(file:find("markdown-cells", 1, true))
+    end
+    local query = vim.treesitter.query.get("python", "injections")
+    assert.is_falsy(query and query.has_combined_injections)
+  end)
+
+  it("sets the injection up when a notebook is read and reloaded", function()
+    ipynb.setup_autocmds()
+    local path = vim.fn.tempname() .. ".ipynb"
+    vim.fn.writefile({ ipynb.encode_notebook(ipynb.from_lines(lines)) }, path)
+    vim.cmd("edit " .. vim.fn.fnameescape(path))
+    local bufnr = vim.api.nvim_get_current_buf()
+    local function check()
+      vim.treesitter.start(bufnr, "python")
+      local parser = vim.treesitter.get_parser(bufnr, "python")
+      parser:parse(true)
+      assert.is_not_nil(parser:children().ipynb_markdown)
+      assert.is_true(has_capture(bufnr, 1, 4, "markup.heading.1"))
+      return parser
+    end
+    local first = check()
+    vim.cmd("enew")
+    vim.cmd("bunload " .. bufnr)
+    vim.cmd("buffer " .. bufnr)
+    assert.are_not.equal(first, check())
+    vim.cmd("bwipeout! " .. bufnr)
   end)
 
   it("adds no html folds across code cells", function()

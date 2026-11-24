@@ -1,5 +1,6 @@
 --- Pure Lua `.ipynb` <-> `# %%` buffer reader/writer (BufReadCmd / BufWriteCmd).
 local cells = require("ipynb-peek.cells")
+local markdown = require("ipynb-peek.markdown")
 local uv = vim.uv or vim.loop
 
 local M = {}
@@ -531,6 +532,7 @@ function M.read_buffer(bufnr, path)
   vim.bo[bufnr].undolevels = prev_undolevels
   vim.bo[bufnr].modifiable = prev_modifiable
 
+  markdown.attach(bufnr)
   vim.b[bufnr].ipynb_state = state
   vim.bo[bufnr].filetype = "python"
   vim.bo[bufnr].modified = false
