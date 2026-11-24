@@ -15,7 +15,15 @@ local server_stub = {
   stop = function() end,
 }
 package.loaded["ipynb-peek.server"] = server_stub
-package.loaded["ipynb-peek.browser"] = { open = function() end }
+local browser_calls = {}
+package.loaded["ipynb-peek.browser"] = {
+  open = function(url, preference)
+    table.insert(browser_calls, { "open", url, preference })
+  end,
+  close = function()
+    table.insert(browser_calls, { "close" })
+  end,
+}
 package.loaded["ipynb-peek.client"] = {
   request = function(cmd, fields, cb)
     table.insert(requests, { cmd = cmd, fields = fields, cb = cb })
@@ -132,10 +140,44 @@ describe("M.open / M.close regressions", function()
     requests = {}
     cancelled_keys = {}
     server_start_calls = 0
+    browser_calls = {}
   end)
 
   after_each(function()
     M.close()
+    M.config.browser = "default"
+  end)
+
+  it("reopens the app window on a running preview and closes it with the preview", function()
+    M.config.browser = "app"
+    make_buffer({ "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    M.open()
+    M.close()
+    assert.are.equal(1, server_start_calls)
+    assert.are.same({
+      { "open", server_stub.url, "app" },
+      { "open", server_stub.url, "app" },
+      { "close" },
+    }, browser_calls)
+  end)
+
+  it("keeps warning on reopen for non-app browsers", function()
+    local warnings = {}
+    local orig_notify = vim.notify
+    vim.notify = function(msg)
+      table.insert(warnings, msg)
+    end
+    make_buffer({ "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    M.open()
+    vim.notify = orig_notify
+    assert.are.equal(1, #vim.tbl_filter(function(c)
+      return c[1] == "open"
+    end, browser_calls))
+    assert.is_truthy(warnings[#warnings]:find("already open for this notebook", 1, true))
   end)
 
   it("clears buffer-local autocmds on M.close() so old buffer delete keeps new session", function()

@@ -45,7 +45,8 @@ require("ipynb-peek").setup({
   sync_debounce_ms = 150,
   startup_timeout_ms = 10000,
   inline_status = true,      -- sign-column icons (● ✓ ✗ ~) + virtual text ("[2] 0.4s  ⚠ stale (← #1: lr)")
-  browser = "default",       -- "default" (vim.ui.open), { "surf" } or { "chromium", "--app={url}" } (custom command), or false (headless/SSH)
+  browser = "default",       -- "default" (vim.ui.open), "app" (own window), { "surf" } or { "chromium", "--app={url}" } (custom command), or false (headless/SSH)
+  app_browser = nil,         -- executable for browser = "app"; nil picks brave, chromium or google-chrome
   port = nil,                -- fixed preview port; nil picks a random free one
   text_objects = {},         -- false to disable; defaults: ic/ac, ]c/[c, ]e/[e, ]s/[s
   keymaps = {
@@ -66,6 +67,22 @@ require("ipynb-peek").setup({
   },
 })
 ```
+
+### Preview window
+
+`browser = "app"` opens the preview as its own window (no tabs or URL bar) in the first installed Chromium-family browser, on a dedicated profile under `stdpath("state")/ipynb-peek/browser`, so it never joins your everyday browser session. `:IpynbPeekOpen` on a running preview brings the window back if you closed it and leaves an open one alone; `:IpynbPeekClose` and quitting Neovim close it.
+
+On Wayland the window class is `<browser>-127.0.0.1__-ipynb-peek` (e.g. `brave-127.0.0.1__-ipynb-peek`), stable across ports, so a compositor rule can place it. Hyprland:
+
+```
+windowrule {
+  name = ipynb-peek preview
+  workspace = 6 silent
+  match:class = ^(brave|chromium|chrome)-127\.0\.0\.1__-ipynb-peek$
+}
+```
+
+The window belongs to whichever Neovim started that profile first; a second Neovim's preview opens inside it and closes with it.
 
 ### Remote (SSH)
 

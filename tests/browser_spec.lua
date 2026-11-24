@@ -68,3 +68,91 @@ describe("browser.open", function()
     assert.are.equal("http://127.0.0.1:1234/?token=tok", opened_url)
   end)
 end)
+
+describe("browser app window", function()
+  local url = "http://127.0.0.1:8899/?token=tok"
+  local orig = {}
+  local spawned, stopped, running
+
+  before_each(function()
+    spawned, stopped, running = {}, {}, {}
+    orig.jobstart, orig.jobwait, orig.jobstop = vim.fn.jobstart, vim.fn.jobwait, vim.fn.jobstop
+    orig.executable, orig.notify, orig.open = vim.fn.executable, vim.notify, vim.ui.open
+    vim.fn.jobstart = function(cmd)
+      table.insert(spawned, cmd)
+      running[#spawned] = true
+      return #spawned
+    end
+    vim.fn.jobwait = function(ids)
+      return { running[ids[1]] and -1 or 0 }
+    end
+    vim.fn.jobstop = function(id)
+      table.insert(stopped, id)
+      running[id] = false
+    end
+    vim.notify = function() end
+  end)
+
+  after_each(function()
+    browser.close()
+    vim.fn.jobstart, vim.fn.jobwait, vim.fn.jobstop = orig.jobstart, orig.jobwait, orig.jobstop
+    vim.fn.executable, vim.notify, vim.ui.open = orig.executable, orig.notify, orig.open
+  end)
+
+  it("builds an --app command on a dedicated profile", function()
+    assert.are.same({
+      "chromium",
+      "--user-data-dir=/state/browser",
+      "--profile-directory=ipynb-peek",
+      "--class=ipynb-peek",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--app=" .. url,
+    }, browser.app_command(url, "chromium", "/state/browser"))
+  end)
+
+  it("picks the first installed Chromium-family browser unless one is configured", function()
+    vim.fn.executable = function(exe)
+      return (exe == "chromium" or exe == "/opt/x/chrome") and 1 or 0
+    end
+    assert.are.equal("chromium", browser.find_app_browser(nil))
+    assert.are.equal("/opt/x/chrome", browser.find_app_browser("/opt/x/chrome"))
+    assert.is_nil(browser.find_app_browser("missing"))
+  end)
+
+  it("spawns one window, reuses it while open and closes it", function()
+    vim.fn.executable = function(exe)
+      return exe == "brave" and 1 or 0
+    end
+    browser.open(url, "app")
+    assert.are.equal(1, #spawned)
+    assert.are.equal("brave", spawned[1][1])
+    assert.are.equal("--app=" .. url, spawned[1][#spawned[1]])
+    local data_dir = vim.fn.stdpath("state") .. "/ipynb-peek/browser"
+    assert.are.equal("--user-data-dir=" .. data_dir, spawned[1][2])
+    assert.is_true(browser.app_running())
+
+    browser.open(url, "app")
+    assert.are.equal(1, #spawned)
+
+    browser.close()
+    assert.are.same({ 1 }, stopped)
+    assert.is_false(browser.app_running())
+
+    browser.open(url, "app")
+    assert.are.equal(2, #spawned)
+  end)
+
+  it("falls back to vim.ui.open when no app browser is installed", function()
+    vim.fn.executable = function()
+      return 0
+    end
+    local opened
+    vim.ui.open = function(u)
+      opened = u
+    end
+    browser.open(url, "app")
+    assert.are.equal(0, #spawned)
+    assert.are.equal(url, opened)
+  end)
+end)

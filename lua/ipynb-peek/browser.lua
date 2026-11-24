@@ -23,14 +23,101 @@ function M.command(url, preference)
   return cmd
 end
 
+M.app_browsers = { "brave", "chromium", "google-chrome-stable", "google-chrome" }
+M.app_profile = "ipynb-peek"
+
+local app_job = nil
+
+--- Returns `configured` when it is executable, else the first installed
+--- Chromium-family browser from `M.app_browsers`, or nil.
+function M.find_app_browser(configured)
+  if type(configured) == "string" and configured ~= "" then
+    return vim.fn.executable(configured) == 1 and configured or nil
+  end
+  for _, exe in ipairs(M.app_browsers) do
+    if vim.fn.executable(exe) == 1 then
+      return exe
+    end
+  end
+  return nil
+end
+
+--- Pure helper: an app window (no tabs or URL bar) on a dedicated profile, so it
+--- never merges into the everyday browser session. On Wayland the window class is
+--- "<browser>-127.0.0.1__-<M.app_profile>"; `--class` only applies on X11.
+function M.app_command(url, exe, data_dir)
+  return {
+    exe,
+    "--user-data-dir=" .. data_dir,
+    "--profile-directory=" .. M.app_profile,
+    "--class=" .. M.app_profile,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--app=" .. url,
+  }
+end
+
+function M.app_running()
+  return app_job ~= nil and vim.fn.jobwait({ app_job }, 0)[1] == -1
+end
+
+local function open_app(url, app_browser)
+  if M.app_running() then
+    vim.notify("[ipynb-peek] preview window already open", vim.log.levels.INFO)
+    return
+  end
+  local exe = M.find_app_browser(app_browser)
+  if not exe then
+    vim.notify(
+      '[ipynb-peek] browser = "app" needs one of: '
+        .. table.concat(app_browser and { app_browser } or M.app_browsers, ", ")
+        .. "; opening the default browser instead",
+      vim.log.levels.WARN
+    )
+    vim.ui.open(url)
+    return
+  end
+  local data_dir = vim.fn.stdpath("state") .. "/ipynb-peek/browser"
+  vim.fn.mkdir(data_dir, "p")
+  local job
+  -- Not detached: the window closes with :IpynbPeekClose and with Neovim.
+  job = vim.fn.jobstart(M.app_command(url, exe, data_dir), {
+    on_exit = function()
+      if app_job == job then
+        app_job = nil
+      end
+    end,
+  })
+  if job <= 0 then
+    vim.notify("[ipynb-peek] failed to start " .. exe, vim.log.levels.ERROR)
+    return
+  end
+  app_job = job
+end
+
+--- Closes the app window opened by `browser = "app"`, if it is still running.
+function M.close()
+  if app_job then
+    pcall(vim.fn.jobstop, app_job)
+    app_job = nil
+  end
+end
+
 --- Opens `url` according to `preference`:
 ---   - `false`: headless / SSH mode (notify URL only, do not launch a browser)
+---   - `"app"`: Chromium-family app window, reused while it is open
 ---   - `table` (e.g. `{ "surf" }`): spawn detached process with `url` substituted
 ---     for "{url}" or appended
 ---   - `"default"` or `nil`: `vim.ui.open(url)`
-function M.open(url, preference)
+--- `opts.app_browser` overrides the executable for `"app"`.
+function M.open(url, preference, opts)
+  opts = opts or {}
   if preference == false then
     vim.notify("[ipynb-peek] preview available at " .. url, vim.log.levels.INFO)
+    return
+  end
+  if preference == "app" then
+    open_app(url, opts.app_browser)
     return
   end
   local cmd = M.command(url, preference)
