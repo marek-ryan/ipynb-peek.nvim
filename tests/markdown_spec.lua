@@ -25,10 +25,10 @@ local lines = {
   "x = 1",
 }
 
-local function make_buffer(name)
+local function make_buffer(name, text)
   local bufnr = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_name(bufnr, vim.fn.tempname() .. name)
-  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, text or lines)
   vim.treesitter.start(bufnr, "python")
   local parser = vim.treesitter.get_parser(bufnr, "python")
   parser:parse(true)
@@ -68,7 +68,7 @@ describe("markdown cells", function()
 
   it("injects markdown into markdown cells only", function()
     local bufnr, parser = make_buffer(".ipynb")
-    assert.is_not_nil(parser:children().markdown)
+    assert.is_not_nil(parser:children().ipynb_markdown)
     assert.is_true(has_capture(bufnr, 1, 4, "markup.heading.1"))
     assert.is_true(has_capture(bufnr, 3, 9, "markup.strong"))
     assert.is_false(has_capture(bufnr, 6, 4, "markup.heading.1"))
@@ -87,8 +87,32 @@ describe("markdown cells", function()
     assert.are.same({}, captures_on_row(bufnr, 0))
     assert.are.same({}, captures_on_row(bufnr, 6))
     local plain, parser = make_buffer(".py")
-    assert.is_nil(parser:children().markdown)
+    assert.is_nil(parser:children().ipynb_markdown)
     assert.are.same({}, captures_on_row(plain, 1))
+  end)
+
+  it("adds no markdown folds across code cells", function()
+    local bufnr = make_buffer(".ipynb", {
+      "# %% [markdown]",
+      "# # Title",
+      "",
+      "# %%",
+      "x = 1",
+      "",
+      "# %% [markdown]",
+      "# More text",
+    })
+    assert.is_not_nil(vim.treesitter.query.get("markdown", "folds"))
+    assert.is_nil(vim.treesitter.query.get("ipynb_markdown", "folds"))
+    vim.api.nvim_set_current_buf(bufnr)
+    assert.are.equal("0", vim.treesitter.foldexpr(5))
+  end)
+
+  it("links markdown-specific highlight groups", function()
+    vim.api.nvim_set_hl(0, "@markup.heading.1.markdown", { fg = "#ff0000" })
+    vim.cmd("doautocmd ColorScheme")
+    local hl = vim.api.nvim_get_hl(0, { name = "@markup.heading.1.ipynb_markdown" })
+    assert.are.equal("@markup.heading.1.markdown", hl.link)
   end)
 
   it("raises conceallevel and keeps the user's concealcursor", function()

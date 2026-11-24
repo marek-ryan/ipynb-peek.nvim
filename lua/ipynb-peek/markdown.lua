@@ -7,14 +7,31 @@ local cells = require("ipynb-peek.cells")
 
 local M = {}
 
+-- The cells parse with the markdown grammar under this name: they get the
+-- markdown highlights and injections but not markdown's folds, whose heading
+-- sections would run on across the code cells that follow.
+local LANG = "ipynb_markdown"
+
 local opts = { conceal_prefix = true }
 local initialized = false
+local registered = false
 local row_cache = {}
 
 local function queries_dir()
   local source = debug.getinfo(1, "S").source
   local file = source:match("^@(.*)$") or source
   return vim.fn.fnamemodify(file, ":h:h:h") .. "/extras/markdown-cells"
+end
+
+local function register_language()
+  if registered then
+    return
+  end
+  local path = vim.api.nvim_get_runtime_file("parser/markdown.*", false)[1]
+  if path then
+    local ok, added = pcall(vim.treesitter.language.add, LANG, { path = path, symbol_name = "markdown" })
+    registered = ok and added == true
+  end
 end
 
 --- Maps 0-based rows of markdown cells to "marker" or "body" plus the width of
@@ -29,6 +46,7 @@ local function markdown_rows(buf)
   end
   local rows, prefix = false, {}
   if vim.api.nvim_buf_get_name(buf):sub(-6) == ".ipynb" then
+    register_language()
     rows = {}
     local parsed, lines = cells.snapshot(buf)
     for _, cell in ipairs(parsed) do
@@ -57,7 +75,7 @@ local function is_markdown(match, _, source, pred)
   local row, col = node:range()
   local rows = col == 0 and markdown_rows(source)
   local kind = rows and rows[row]
-  if not kind then
+  if not kind or not registered then
     return false
   end
   local want = pred[3]
@@ -101,6 +119,12 @@ local function set_highlights()
     ctermfg = normal.ctermfg,
     default = true,
   })
+  for name in pairs(vim.api.nvim_get_hl(0, {})) do
+    local base = name:match("^(@.+)%.markdown$")
+    if base then
+      vim.api.nvim_set_hl(0, base .. "." .. LANG, { link = name, default = true })
+    end
+  end
 end
 
 local function set_window_options(win)
@@ -119,6 +143,7 @@ function M.setup(user_opts)
   vim.treesitter.query.add_predicate("ipynb-peek-markdown?", is_markdown, { force = true })
   vim.treesitter.query.add_directive("ipynb-peek-markdown-range!", markdown_range, { force = true })
   vim.opt.runtimepath:append(queries_dir())
+  register_language()
 
   set_highlights()
   local group = vim.api.nvim_create_augroup("IpynbPeekMarkdown", { clear = true })

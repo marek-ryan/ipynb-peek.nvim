@@ -106,19 +106,26 @@ ssh -L 8899:127.0.0.1:8899 host
 
 ### Markdown cells in the buffer
 
-With `markdown.enable`, the markdown parser is injected into the `# ` lines of
-`# %% [markdown]` cells: headings, emphasis, links, lists and inline code get
-markdown highlighting, plain text loses the comment color, and the `# ` prefix
-is concealed (`conceallevel=2` for `.ipynb` windows). The prefix shows again on
-the cursor line as far as `concealcursor` allows (the default `""` shows it in
-every mode). Code-cell comments are untouched, and the buffer text and the saved notebook do
-not change. Needs the `python`, `markdown` and `markdown_inline` treesitter
-parsers and treesitter highlighting on the buffer. Call `setup()` at startup,
-before the first Python buffer is highlighted.
+With `markdown.enable`, the `# ` lines of `# %% [markdown]` cells are parsed as
+markdown: headings, emphasis, links, lists and inline code get markdown
+highlighting, plain text loses the comment color, and the `# ` prefix is
+concealed (`conceallevel=2` for `.ipynb` windows). The prefix shows again on the
+cursor line as far as `concealcursor` allows (the default `""` shows it in every
+mode). Code-cell comments are untouched, and the buffer text and the saved
+notebook do not change. Needs the `python`, `markdown` and `markdown_inline`
+treesitter parsers and treesitter highlighting on the buffer. Call `setup()` at
+startup, before the first Python buffer is highlighted.
+
+- The cells use the markdown grammar under the name `ipynb_markdown`, which
+  inherits the markdown highlights and injections but has no folds query, so
+  treesitter folds (`vim.treesitter.foldexpr()`) stay those of the Python code.
+  Highlight groups such as `@markup.heading.1.ipynb_markdown` link to the
+  colorscheme's `.markdown` variants.
 
 [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim)
-renders these injected regions too when `python` is in its `file_types`; the
-`ignore` hook keeps it off plain `.py` files:
+renders the cells with a handler for `ipynb_markdown` and `python` in its
+`file_types`; the `ignore` hook keeps it off plain `.py` files (`nested` must
+stay at its default `true`):
 
 ```lua
 require("render-markdown").setup({
@@ -127,6 +134,13 @@ require("render-markdown").setup({
     return vim.bo[buf].filetype == "python"
       and not vim.api.nvim_buf_get_name(buf):match("%.ipynb$")
   end,
+  custom_handlers = {
+    ipynb_markdown = {
+      parse = function(ctx)
+        return require("render-markdown.handler.markdown").parse(ctx)
+      end,
+    },
+  },
 })
 ```
 
