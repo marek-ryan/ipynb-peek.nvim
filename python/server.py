@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import mimetypes
 import os
 import queue
 import re
@@ -187,6 +186,22 @@ def _project_root(path: str) -> str:
         current = parent
 
 
+_ASSET_TYPES: dict[str, str] = {
+    ".apng": "image/apng", ".avif": "image/avif", ".bmp": "image/bmp",
+    ".gif": "image/gif", ".ico": "image/x-icon", ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg", ".png": "image/png", ".svg": "image/svg+xml",
+    ".webp": "image/webp",
+}
+
+
+def _page_csp(nonce: str) -> str:
+    return (
+        f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: http: https:; connect-src 'self'; object-src 'none'; "
+        "base-uri 'none'; frame-src 'none'; form-action 'self'"
+    )
+
+
 def sanitize_filename(name: str) -> str:
     cleaned = _SAFE_FILENAME_RE.sub("_", name).strip("._")
     return cleaned or "notebook"
@@ -272,7 +287,9 @@ class NotebookSession:
             ]
             return "\n".join(frags)
 
-    def render_page(self, *, report: bool = False, export: bool = False) -> str:
+    def render_page(
+        self, *, report: bool = False, export: bool = False, nonce: str = ""
+    ) -> str:
         with self.lock:
             return render.render_document(
                 self.cells,
@@ -282,6 +299,7 @@ class NotebookSession:
                 export=export,
                 token=self.token,
                 active_index=self.active_index,
+                nonce=nonce,
             )
 
     def _broadcast_cell(self, idx: int) -> None:
@@ -1047,6 +1065,7 @@ def make_handler(session: NotebookSession):
             self.send_header("Connection", "close")
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
             for k, v in (extra_headers or {}).items():
                 self.send_header(k, v)
             self.end_headers()
@@ -1093,13 +1112,17 @@ def make_handler(session: NotebookSession):
             if not rel:
                 self._send_bytes(400, b"Missing path", "text/plain; charset=utf-8")
                 return
+            if "\x00" in rel:
+                self._send_bytes(400, b"Invalid path", "text/plain; charset=utf-8")
+                return
             nb_dir = os.path.realpath(session.notebook_dir)
             candidate = os.path.realpath(os.path.join(nb_dir, rel))
-            ctype, _ = mimetypes.guess_type(candidate)
-            is_image = (ctype or "").startswith("image/")
-            # Images may come from anywhere in the project (e.g. ../assets);
-            # everything else stays inside the notebook's own folder.
-            root = _project_root(nb_dir) if is_image else nb_dir
+            ctype = _ASSET_TYPES.get(os.path.splitext(candidate)[1].lower())
+            if ctype is None:
+                self._send_bytes(403, b"Forbidden type", "text/plain; charset=utf-8")
+                return
+            # Images may come from anywhere in the project (e.g. ../assets).
+            root = _project_root(nb_dir)
             try:
                 common = os.path.commonpath([root, candidate])
             except ValueError:
@@ -1113,9 +1136,8 @@ def make_handler(session: NotebookSession):
                 return
             with open(candidate, "rb") as fh:
                 data = fh.read()
-            # An SVG opened directly in a tab would run its scripts on this origin.
-            headers = {"Content-Security-Policy": "sandbox"} if ctype == "image/svg+xml" else None
-            self._send_bytes(200, data, ctype or "application/octet-stream", headers)
+            # Opened directly in a tab, an SVG would otherwise run scripts on this origin.
+            self._send_bytes(200, data, ctype, {"Content-Security-Policy": "sandbox"})
 
         def _write_sse(self, event: str, data: str) -> None:
             lines = [f"event: {event}"] + [f"data: {part}" for part in data.split("\n")]
@@ -1155,8 +1177,11 @@ def make_handler(session: NotebookSession):
                 return
             parsed, query = auth
             if parsed.path == "/":
-                body = session.render_page().encode("utf-8")
-                self._send_bytes(200, body, "text/html; charset=utf-8")
+                nonce = secrets.token_urlsafe(16)
+                body = session.render_page(nonce=nonce).encode("utf-8")
+                self._send_bytes(
+                    200, body, "text/html; charset=utf-8", {"Content-Security-Policy": _page_csp(nonce)}
+                )
             elif parsed.path == "/export":
                 self._serve_export(query)
             elif parsed.path == "/asset":

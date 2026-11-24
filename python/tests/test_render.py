@@ -255,6 +255,14 @@ class TestRenderHelpers(unittest.TestCase):
                 )
         self.assertIn('<section id="cell-3" class="cell cell-markdown" data-index="3"><p>visible</p>', doc)
 
+    def test_live_script_carries_csp_nonce(self):
+        cells = [{"cell_type": "code", "source": "x", "status": "busy"}]
+        live = render.render_document(cells, title="t", token="tok", nonce="n0nce")
+        self.assertEqual(live.count('<script nonce="n0nce">'), 1)
+        self.assertIn('data-kind="interrupt"', live)
+        exported = render.render_document(cells, title="t", export=True, nonce="n0nce")
+        self.assertNotIn("n0nce", exported)
+
     def test_page_html_script_under_2kb(self):
         page_path = os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "page.html"

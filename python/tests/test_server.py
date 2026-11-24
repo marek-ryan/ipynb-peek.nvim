@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -51,9 +52,17 @@ class TestHTTPAndSecurity(unittest.TestCase):
         self.assertEqual(st, 403)
         st, _, _ = self._req("GET", "/?token=wrong")
         self.assertEqual(st, 403)
-        st, body, _ = self._req("GET", f"/?token={self.token}")
+        st, body, headers = self._req("GET", f"/?token={self.token}")
         self.assertEqual(st, 200)
         self.assertIn(b"EventSource", body)
+        self.assertEqual(headers.get("Referrer-Policy"), "no-referrer")
+        nonce = re.search(rb'<script nonce="([^"]+)">', body).group(1).decode()
+        csp = headers.get("Content-Security-Policy", "")
+        self.assertIn(f"script-src 'nonce-{nonce}'", csp)
+        for directive in ("object-src 'none'", "base-uri 'none'", "frame-src 'none'"):
+            self.assertIn(directive, csp)
+        _, body2, _ = self._req("GET", f"/?token={self.token}")
+        self.assertNotIn(nonce.encode(), body2)
 
     def test_post_action_checks_origin_and_emits_jump(self):
         payload = json.dumps(
@@ -85,13 +94,15 @@ class TestHTTPAndSecurity(unittest.TestCase):
         )
 
     def test_asset_blocks_path_traversal_and_serves_inside_dir(self):
-        img_path = os.path.join(self.tmpdir.name, "pic.txt")
+        img_path = os.path.join(self.tmpdir.name, "pic.png")
         with open(img_path, "wb") as fh:
             fh.write(b"hello-asset")
 
-        st, data, _ = self._req("GET", f"/asset?path=pic.txt&token={self.token}")
+        st, data, headers = self._req("GET", f"/asset?path=pic.png&token={self.token}")
         self.assertEqual(st, 200)
         self.assertEqual(data, b"hello-asset")
+        self.assertEqual(headers.get("Content-Type"), "image/png")
+        self.assertEqual(headers.get("Content-Security-Policy"), "sandbox")
 
         st, _, _ = self._req("GET", f"/asset?path=../../etc/passwd&token={self.token}")
         self.assertEqual(st, 403)
@@ -100,9 +111,9 @@ class TestHTTPAndSecurity(unittest.TestCase):
         outside.write(b"secret")
         outside.close()
         try:
-            link_path = os.path.join(self.tmpdir.name, "escape.txt")
+            link_path = os.path.join(self.tmpdir.name, "escape.png")
             os.symlink(outside.name, link_path)
-            st, _, _ = self._req("GET", f"/asset?path=escape.txt&token={self.token}")
+            st, _, _ = self._req("GET", f"/asset?path=escape.png&token={self.token}")
             self.assertEqual(st, 403)
         finally:
             os.unlink(outside.name)
@@ -127,6 +138,20 @@ class TestHTTPAndSecurity(unittest.TestCase):
         self.assertEqual(st, 403)
         st, _, _ = self._req("GET", f"/asset?path=../../outside.png&token={self.token}")
         self.assertEqual(st, 403)
+
+    def test_asset_serves_image_types_only(self):
+        nb_dir = self.tmpdir.name
+        for name in ("evil.html", "evil.xhtml", "x.png#.html", "notes.txt", "a.svg"):
+            with open(os.path.join(nb_dir, name), "wb") as fh:
+                fh.write(b"<script>alert(1)</script>")
+        os.symlink(os.path.join(nb_dir, "evil.html"), os.path.join(nb_dir, "alias.png"))
+        for rel in ("evil.html", "evil.xhtml", "x.png%23.html", "notes.txt", "alias.png"):
+            st, _, _ = self._req("GET", f"/asset?path={rel}&token={self.token}")
+            self.assertEqual(st, 403, rel)
+        st, _, _ = self._req("GET", f"/asset?path=a.svg%00.png&token={self.token}")
+        self.assertEqual(st, 400)
+        st, _, headers = self._req("GET", f"/asset?path=a.svg&token={self.token}")
+        self.assertEqual((st, headers.get("Content-Security-Policy")), (200, "sandbox"))
 
     def test_sse_streams_initial_and_cursor_events(self):
         self.session.cmd_render(
