@@ -173,6 +173,43 @@ class TestRealKernelE2E(unittest.TestCase):
         st1, _ = self._wait_cell_idle(1)
         self.assertEqual(st1["execution_count"], 3)
 
+    def test_update_display_rewrites_output_within_and_across_cells(self):
+        kernel_name = os.environ.get("IPYNB_PEEK_E2E_KERNEL", "python3")
+        first = (
+            "from IPython.display import Markdown, display, update_display\n"
+            "h = display(Markdown(''), display_id=True)\n"
+            "for text in ['Hello', 'Hello **world**']:\n"
+            "    update_display(Markdown(text), display_id=h.display_id)"
+        )
+        second = "h.update(Markdown('from another cell'))"
+        nb = {
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": {"kernelspec": {"name": kernel_name}},
+            "cells": [
+                {"cell_type": "code", "source": first, "execution_count": None, "outputs": []},
+                {"cell_type": "code", "source": second, "execution_count": None, "outputs": []},
+            ],
+        }
+        self.assertTrue(self._send("render", notebook=json.dumps(nb), dir=self.tmpdir.name)["ok"])
+
+        self.assertTrue(self._send("execute", index=0, code=first)["ok"])
+        st0, out0 = self._wait_cell_idle(0)
+        self.assertFalse(st0["has_error"])
+        assert out0 is not None
+        self.assertEqual(len(out0["outputs"]), 1)
+        self.assertEqual(out0["outputs"][0]["data"]["text/markdown"], "Hello **world**")
+
+        self.events.clear()
+        self.assertTrue(self._send("execute", index=1, code=second)["ok"])
+        st1, _ = self._wait_cell_idle(1)
+        self.assertFalse(st1["has_error"])
+        updates = [
+            e for e in self.events if e.get("type") == "cell_outputs" and e.get("index") == 0
+        ]
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(updates[0]["outputs"][0]["data"]["text/markdown"], "from another cell")
+
 
 if __name__ == "__main__":
     unittest.main()

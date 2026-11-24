@@ -234,6 +234,88 @@ class TestHTTPAndSecurity(unittest.TestCase):
             any(e.get("type") == "kernel" and e.get("running") is False for e in self.events)
         )
 
+    def _iopub(self, parent: str, msg_type: str, **content):
+        self.session._handle_iopub_msg(
+            {"parent_header": {"msg_id": parent}, "msg_type": msg_type, "content": content}
+        )
+
+    def _display(self, parent: str, msg_type: str, display_id: str, data: dict):
+        self._iopub(parent, msg_type, data=data, metadata={}, transient={"display_id": display_id})
+
+    def _cell_outputs_events(self) -> list[dict]:
+        return [e for e in self.events if e.get("type") == "cell_outputs"]
+
+    def test_update_display_data_rewrites_output_in_place(self):
+        self.session.cmd_render({"cells": [{"cell_type": "code", "source": "stream()"}]})
+        self.session._running_msgs["m1"] = {"index": 0, "code_hash": "h", "start_time": 0.0}
+        sse = self.session.add_sse_client()
+        self.events.clear()
+
+        self._display("m1", "display_data", "d1", {"text/markdown": ""})
+        self._iopub("m1", "stream", name="stdout", text="between\n")
+        self._display("m1", "update_display_data", "d1", {"text/markdown": "Hello **world**"})
+        self._display("m1", "update_display_data", "unknown", {"text/plain": "ignored"})
+
+        outputs = self.session.cells[0]["outputs"]
+        self.assertEqual([o["output_type"] for o in outputs], ["display_data", "stream"])
+        self.assertEqual(outputs[0]["data"], {"text/markdown": "Hello **world**"})
+        self.assertNotIn("transient", outputs[0])
+        # Still running: the preview updates now, nvim gets the outputs at idle
+        self.assertEqual(self._cell_outputs_events(), [])
+        last_event, last_data = list(sse.queue)[-1]
+        self.assertEqual(last_event, "cell")
+        self.assertIn("<strong>world</strong>", json.loads(last_data)["html"])
+
+        self._iopub("m1", "status", execution_state="idle")
+        reported = self._cell_outputs_events()
+        self.assertEqual(len(reported), 1)
+        self.assertEqual(reported[0]["outputs"][0]["data"], {"text/markdown": "Hello **world**"})
+
+    def test_update_display_data_reaches_other_cells_and_follows_sync(self):
+        shown, update = "h = display(1, display_id=True)", "h.update(2)"
+        self.session.cmd_render(
+            {
+                "cells": [
+                    {"cell_type": "code", "source": shown},
+                    {"cell_type": "code", "source": update},
+                ]
+            }
+        )
+        self.session._running_msgs["m1"] = {"index": 0, "code_hash": "h", "start_time": 0.0}
+        self._iopub("m1", "execute_input", execution_count=1)
+        self._display("m1", "display_data", "d1", {"text/plain": "1"})
+        self._iopub("m1", "status", execution_state="idle")
+
+        # A cell inserted above moves the displayed output to index 1
+        self.session.cmd_sync(
+            {
+                "cells": [
+                    {"cell_type": "code", "source": "z = 0"},
+                    {"cell_type": "code", "source": shown},
+                    {"cell_type": "code", "source": update},
+                ]
+            }
+        )
+        self.session._running_msgs["m2"] = {"index": 2, "code_hash": "h", "start_time": 0.0}
+        self.events.clear()
+        self._display("m2", "update_display_data", "d1", {"text/plain": "2"})
+
+        self.assertEqual(self.session.cells[1]["outputs"][0]["data"], {"text/plain": "2"})
+        reported = self._cell_outputs_events()
+        self.assertEqual([(e["index"], e["execution_count"]) for e in reported], [(1, 1)])
+        self.assertEqual(reported[0]["outputs"][0]["data"], {"text/plain": "2"})
+
+        # Re-running the display cell drops the old output; late updates are ignored
+        self.session._running_msgs["m3"] = {"index": 1, "code_hash": "h", "start_time": 0.0}
+        self._iopub("m3", "status", execution_state="busy")
+        self.events.clear()
+        self._display("m2", "update_display_data", "d1", {"text/plain": "3"})
+        self.assertEqual(self.session.cells[1]["outputs"], [])
+        self.assertEqual(self._cell_outputs_events(), [])
+
+        self._display("m3", "display_data", "d2", {"text/plain": "4"})
+        self.assertEqual(list(self.session._display_outputs), ["d2"])
+
     def test_defensive_validation_rejects_malformed_inputs(self):
         self.assertFalse(self.session.cmd_render({"notebook": "[]"})["ok"])
         self.assertFalse(self.session.cmd_sync({"cells": "not-a-list"})["ok"])
