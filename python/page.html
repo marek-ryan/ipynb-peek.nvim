@@ -38,6 +38,7 @@ thead th{position:sticky;top:0;background:var(--surface);font-weight:600}
 blockquote{margin:8px 0;padding:2px 12px;border-left:3px solid var(--border);color:var(--muted)}
 .math-block{margin:10px 0;padding:8px;text-align:center;font-family:Georgia,serif;overflow-x:auto}
 .math{font-family:Georgia,serif}
+.cell-markdown,.rich-html,.rich-md{overflow-x:auto}
 #stdin-form{position:fixed;bottom:12px;right:12px;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px;display:none;gap:6px;align-items:center}
 #stdin-form.open{display:flex}
 body.present .cell-code .cell-header,body.present .cell-code .cell-input{display:none}
@@ -55,25 +56,25 @@ body.present .cell{border-color:transparent}
 <a href="/export?token={{TOKEN_URL}}">Export HTML</a>
 <a href="/export?report=1&token={{TOKEN_URL}}">Report</a>
 </header>
+<form id="stdin-form"><label id="stdin-prompt"></label><input id="stdin-in" autocomplete="off"><button type="submit">Send</button></form>
 <!--/LIVE_BAR-->
 <main id="notebook">{{CELLS}}</main>
 <!--LIVE_SCRIPT-->
-<form id="stdin-form"><label id="stdin-prompt"></label><input id="stdin-in" autocomplete="off"><button type="submit">Send</button></form>
 <script>
 (()=>{
-const T={{TOKEN_JSON}},$=id=>document.getElementById(id),nb=$("notebook"),dot=$("conn-dot"),sf=$("stdin-form"),sp=$("stdin-prompt"),si=$("stdin-in");
+const T={{TOKEN_JSON}},$=id=>document.getElementById(id),nb=$("notebook"),dot=$("conn-dot"),sf=$("stdin-form"),sp=$("stdin-prompt"),si=$("stdin-in"),C=i=>nb.querySelector(":scope>#cell-"+i);
 const q=encodeURIComponent(T),post=b=>fetch("/action?token="+q,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});
 const es=new EventSource("/events?token="+q);
 es.onopen=()=>dot&&dot.classList.remove("off");
 es.onerror=()=>dot&&dot.classList.add("off");
 es.addEventListener("full",e=>{nb.innerHTML=e.data;});
-es.addEventListener("cell",e=>{const d=JSON.parse(e.data),el=$("cell-"+d.index);if(el)el.outerHTML=d.html;});
-es.addEventListener("cursor",e=>{const d=JSON.parse(e.data);nb.querySelectorAll(".cell.active").forEach(c=>c.classList.remove("active"));const el=$("cell-"+d.index);if(el){el.classList.add("active");el.scrollIntoView({block:"nearest"});}});
+es.addEventListener("cell",e=>{const d=JSON.parse(e.data),el=C(d.index);if(el)el.outerHTML=d.html;});
+es.addEventListener("cursor",e=>{const d=JSON.parse(e.data);nb.querySelectorAll(":scope>.active").forEach(c=>c.classList.remove("active"));const el=C(d.index);if(el){el.classList.add("active");el.scrollIntoView({block:"nearest"});}});
 es.addEventListener("stdin",e=>{const d=JSON.parse(e.data);sp.textContent=d.prompt||"Input:";si.type=d.password?"password":"text";si.value="";sf.classList.add("open");si.focus();});
 es.addEventListener("print",()=>window.print());
 es.addEventListener("shutdown",()=>{es.close();dot&&dot.classList.add("off");});
 sf.addEventListener("submit",e=>{e.preventDefault();sf.classList.remove("open");post({action:"stdin",value:si.value});});
-nb.addEventListener("click",e=>{const b=e.target.closest(".tb-jump,.interrupt-btn");if(!b)return;if(b.classList.contains("interrupt-btn"))return post({action:"interrupt"});const s=b.dataset;post({action:"jump",kind:s.kind,cell:s.cell?+s.cell:null,exec_count:s.execCount?+s.execCount:null,own_index:s.ownIndex?+s.ownIndex:null,path:s.path||null,line:s.line?+s.line:1});});
+nb.addEventListener("click",e=>{const b=e.target.closest("button[data-kind]");if(!b)return;const s=b.dataset;if(s.kind=="interrupt")return post({action:"interrupt"});post({action:"jump",kind:s.kind,cell:s.cell?+s.cell:null,exec_count:s.execCount?+s.execCount:null,own_index:s.ownIndex?+s.ownIndex:null,path:s.path||null,line:s.line?+s.line:1});});
 const pb=$("present-btn");if(pb)pb.onclick=()=>document.body.classList.toggle("present");
 })();
 </script>

@@ -163,14 +163,21 @@ _VOID_TAGS: frozenset[str] = frozenset({"br", "col", "hr", "img"})
 _ALLOWED_ATTRS: frozenset[str] = frozenset(
     {
         "align", "alt", "border", "class", "colspan", "dir", "display", "height",
-        "href", "id", "rel", "rowspan", "scope", "src", "style", "target", "title",
-        "valign", "width", "xmlns",
+        "href", "id", "rowspan", "scope", "src", "style", "title", "valign", "width",
+        "xmlns",
     }
 )
 _URL_ATTRS: frozenset[str] = frozenset({"href", "src"})
 _SAFE_DATA_IMAGE_RE = re.compile(
     r"^data:image/(png|jpeg|jpg|gif|webp|bmp|svg\+xml)\s*;", re.IGNORECASE
 )
+# Untrusted ids and classes are namespaced so they never match the page's own
+# elements, selectors or script lookups.
+_USER_PREFIX = "user-content-"
+_SHARED_CLASSES: frozenset[str] = frozenset({"dataframe"})
+# Containers a raw HTML block may leave open around the following markdown
+# blocks of the same cell (e.g. <details> with a markdown body).
+_CARRY_TAGS: frozenset[str] = frozenset({"blockquote", "details", "div"})
 # Inline styles keep layout and color only: no positioning, no url(), no expressions.
 _SAFE_CSS_PROPS: frozenset[str] = frozenset(
     {
@@ -183,6 +190,29 @@ _SAFE_CSS_PROPS: frozenset[str] = frozenset(
     }
 )
 _SAFE_CSS_VALUE_RE = re.compile(r"^[#\w\s.,%()+-]+$")
+_CSS_FUNCS: frozenset[str] = frozenset({"rgb", "rgba", "hsl", "hsla"})
+_CSS_FUNC_RE = re.compile(r"([\w-]+)\s*\(")
+_CSS_NUMBER_RE = re.compile(r"(?<![#\w.])(-?)(\d*\.?\d+)([a-z%]*)")
+# Largest value accepted per unit. Viewport and unknown units are rejected, as
+# are negative values, so a box cannot be sized to the window or pulled over
+# neighboring cells.
+_CSS_UNIT_MAX: dict[str, float] = {
+    "": 1000, "px": 2000, "pt": 1500, "em": 100, "rem": 100, "ex": 200, "ch": 200,
+    "%": 1000,
+}
+
+
+def _safe_css_value(value: str) -> bool:
+    lowered = value.lower()
+    if not _SAFE_CSS_VALUE_RE.match(lowered):
+        return False
+    if any(fn not in _CSS_FUNCS for fn in _CSS_FUNC_RE.findall(lowered)):
+        return False
+    for sign, number, unit in _CSS_NUMBER_RE.findall(lowered):
+        limit = _CSS_UNIT_MAX.get(unit)
+        if sign or limit is None or float(number) > limit:
+            return False
+    return True
 
 
 def _sanitize_style(style: str) -> str:
@@ -190,12 +220,8 @@ def _sanitize_style(style: str) -> str:
     for decl in style.split(";"):
         prop, sep, value = decl.partition(":")
         prop, value = prop.strip().lower(), value.strip()
-        if not sep or prop not in _SAFE_CSS_PROPS or not _SAFE_CSS_VALUE_RE.match(value):
-            continue
-        lowered = value.lower()
-        if "url" in lowered or "expression" in lowered:
-            continue
-        safe.append(f"{prop}: {value}")
+        if sep and prop in _SAFE_CSS_PROPS and _safe_css_value(value):
+            safe.append(f"{prop}: {value}")
     return "; ".join(safe)
 
 
@@ -213,10 +239,21 @@ def _is_safe_url(url: str, *, allow_data_image: bool = False) -> bool:
     return True
 
 
+def _namespace_attr(name: str, value: str) -> str:
+    if name == "id":
+        return _USER_PREFIX + value.strip() if value.strip() else ""
+    if name == "class":
+        return " ".join(c if c in _SHARED_CLASSES else _USER_PREFIX + c for c in value.split())
+    if name == "href" and value.startswith("#") and len(value) > 1:
+        return "#" + _USER_PREFIX + value[1:]
+    return value
+
+
 def _format_safe_attrs(
     tag: str, attrs: list[tuple[str, str | None]], asset_token: str | None = None
 ) -> str:
     safe_attrs: list[str] = []
+    external_link = False
     for name, value in attrs:
         aname = name.lower()
         if aname.startswith("on") or aname not in _ALLOWED_ATTRS:
@@ -227,18 +264,25 @@ def _format_safe_attrs(
             continue
         if aname == "style":
             val = _sanitize_style(val)
-            if not val:
-                continue
+        else:
+            val = _namespace_attr(aname, val)
+        if not val and aname in ("class", "id", "style"):
+            continue
         if allow_img and asset_token is not None:
             val = _rewrite_asset_url(val, asset_token)
+        if tag == "a" and aname == "href" and not val.startswith("#"):
+            external_link = True
         safe_attrs.append(f' {aname}="{html.escape(val, quote=True)}"')
+    if external_link:
+        safe_attrs.append(' target="_blank" rel="noopener noreferrer"')
     return "".join(safe_attrs)
 
 
 class _AllowlistSanitizer(HTMLParser):
-    def __init__(self, asset_token: str | None = None) -> None:
+    def __init__(self, asset_token: str | None = None, open_tags: list[str] | None = None) -> None:
         super().__init__(convert_charrefs=False)
         self.out: list[str] = []
+        self.open_tags: list[str] = list(open_tags or [])
         self._drop_stack: list[str] = []
         self._asset_token = asset_token
 
@@ -250,12 +294,14 @@ class _AllowlistSanitizer(HTMLParser):
         if self._drop_stack or t not in _ALLOWED_TAGS:
             return
         self.out.append(f"<{t}{_format_safe_attrs(t, attrs, self._asset_token)}>")
+        if t not in _VOID_TAGS:
+            self.open_tags.append(t)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
         if t in _DROP_CONTENT_TAGS or self._drop_stack or t not in _ALLOWED_TAGS:
             return
-        self.handle_starttag(t, attrs)
+        self.out.append(f"<{t}{_format_safe_attrs(t, attrs, self._asset_token)}>")
         if t not in _VOID_TAGS:
             self.out.append(f"</{t}>")
 
@@ -265,8 +311,13 @@ class _AllowlistSanitizer(HTMLParser):
             if self._drop_stack[-1] == t:
                 self._drop_stack.pop()
             return
-        if t in _ALLOWED_TAGS and t not in _VOID_TAGS:
-            self.out.append(f"</{t}>")
+        if t not in self.open_tags:
+            return
+        while True:
+            top = self.open_tags.pop()
+            self.out.append(f"</{top}>")
+            if top == t:
+                return
 
     def handle_data(self, data: str) -> None:
         if not self._drop_stack:
@@ -281,15 +332,29 @@ class _AllowlistSanitizer(HTMLParser):
             self.out.append(f"&#{name};")
 
 
-def sanitize_html(raw_html: str, asset_token: str | None = None) -> str:
+def _closing_tags(tags: list[str]) -> str:
+    return "".join(f"</{t}>" for t in reversed(tags))
+
+
+def sanitize_html(
+    raw_html: str, asset_token: str | None = None, *, carry: list[str] | None = None
+) -> str:
     """Sanitize untrusted HTML using an allowlist HTMLParser.
 
+    The result is balanced: unmatched end tags are dropped and open elements
+    closed. With carry, the list holds container tags left open by an earlier
+    fragment on input and the ones this fragment leaves open on return.
     With asset_token set, relative img sources are routed through /asset.
     """
-    parser = _AllowlistSanitizer(asset_token)
+    parser = _AllowlistSanitizer(asset_token, carry)
     parser.feed(raw_html)
     parser.close()
-    return "".join(parser.out)
+    keep = 0
+    if carry is not None:
+        while keep < len(parser.open_tags) and parser.open_tags[keep] in _CARRY_TAGS:
+            keep += 1
+        carry[:] = parser.open_tags[:keep]
+    return "".join(parser.out) + _closing_tags(parser.open_tags[keep:])
 
 
 def highlight_code(code: str, language: str = "python") -> str:
@@ -378,7 +443,7 @@ def _render_inline(text: str, token: str = "", *, export: bool = False) -> str:
         if not _is_safe_url(raw_url, allow_data_image=False):
             return stash(label)
         safe_href = html.escape(raw_url, quote=True)
-        return stash(f'<a href="{safe_href}" target="_blank" rel="noopener">{label}</a>')
+        return stash(f'<a href="{safe_href}" target="_blank" rel="noopener noreferrer">{label}</a>')
 
     s = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", repl_img, s)
     s = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", repl_link, s)
@@ -636,7 +701,7 @@ def _render_image_link(mime: str, raw_b64: str, alt: str) -> str:
     src = html.escape(f"data:{mime};base64,{cleaned}", quote=True)
     safe_alt = html.escape(alt, quote=True)
     return (
-        f'<a class="output img-link" href="{src}" target="_blank">'
+        f'<a class="output img-link" href="{src}" target="_blank" rel="noopener noreferrer">'
         f'<img src="{src}" alt="{safe_alt}"></a>'
     )
 
@@ -708,7 +773,8 @@ def _render_code_header(
     dur_ms = cell.get("duration_ms")
     dur = f"<span>{dur_ms / 1000:.1f}s</span>" if isinstance(dur_ms, (int, float)) else ""
     interrupt = (
-        '<button type="button" class="interrupt-btn" title="Interrupt kernel">■</button>'
+        '<button type="button" class="interrupt-btn" data-kind="interrupt" '
+        'title="Interrupt kernel">■</button>'
         if status == "busy" and not export
         else ""
     )

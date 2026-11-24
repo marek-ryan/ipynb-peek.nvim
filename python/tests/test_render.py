@@ -198,6 +198,63 @@ class TestRenderHelpers(unittest.TestCase):
         self.assertIn("hello", report_html)
         self.assertIn("<h1>Report</h1>", report_html)
 
+    def test_sanitize_html_namespaces_ids_and_classes(self):
+        raw = (
+            '<div id="stdin-form" class="interrupt-btn dataframe" '
+            'style="display: block; width: 100vw; height: 100vh; background-color: #fff">x</div>'
+            '<a href="#intro" target="_self">i</a><span id="cell-0" class="">c</span>'
+        )
+        clean = render.sanitize_html(raw)
+        self.assertIn(
+            '<div id="user-content-stdin-form" class="user-content-interrupt-btn dataframe" '
+            'style="display: block; background-color: #fff">',
+            clean,
+        )
+        self.assertIn('<a href="#user-content-intro">i</a>', clean)
+        self.assertIn('<span id="user-content-cell-0">c</span>', clean)
+        self.assertNotIn("target", clean)
+
+    def test_sanitize_style_caps_sizes(self):
+        cases = {
+            "width: 150px; height: 150px": "width: 150px; height: 150px",
+            "max-width: 100%; margin: 0 auto": "max-width: 100%; margin: 0 auto",
+            "border: 1px solid rgb(0, 0, 0)": "border: 1px solid rgb(0, 0, 0)",
+            "width: 100vw; height: 50dvh; min-width: 10vmax": "",
+            "margin-top: -2000px; padding: 0 -1em": "",
+            "width: 9000px; font-size: 400em": "",
+            "width: calc(1px + 1px); color: var(--bg)": "",
+            "color: #1a7f37; font-weight: 700": "color: #1a7f37; font-weight: 700",
+        }
+        for style, expected in cases.items():
+            self.assertEqual(render._sanitize_style(style), expected, style)
+
+    def test_sanitize_html_balances_tags(self):
+        self.assertEqual(
+            render.sanitize_html('<math><mi><div style="display: none">'),
+            '<math><mi><div style="display: none"></div></mi></math>',
+        )
+        self.assertEqual(render.sanitize_html("<b><i>x</b></i></p>y"), "<b><i>x</i></b>y")
+        self.assertEqual(render.sanitize_html("<table><tr><td>v"), "<table><tr><td>v</td></tr></table>")
+        self.assertEqual(render.sanitize_html("<br/><hr><span/>"), "<br><hr><span></span>")
+
+    def test_unclosed_markdown_html_stays_inside_its_cell(self):
+        cells = [
+            {"cell_type": "markdown", "source": '<div><math><mi><div style="display: none">'},
+            {"cell_type": "markdown", "source": "<table><tr><td>open"},
+            {"cell_type": "markdown", "source": "<div style=\"display: none\">\nhidden"},
+            {"cell_type": "markdown", "source": "visible"},
+        ]
+        doc = render.render_document(cells, title="t")
+        for idx in range(3):
+            section = re.search(rf'<section id="cell-{idx}".*?</section>', doc, re.DOTALL).group(0)
+            for tag in ("div", "math", "mi", "table", "tr", "td"):
+                self.assertEqual(
+                    section.count(f"<{tag}>") + section.count(f"<{tag} "),
+                    section.count(f"</{tag}>"),
+                    f"cell {idx} leaves <{tag}> open",
+                )
+        self.assertIn('<section id="cell-3" class="cell cell-markdown" data-index="3"><p>visible</p>', doc)
+
     def test_page_html_script_under_2kb(self):
         page_path = os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "page.html"
