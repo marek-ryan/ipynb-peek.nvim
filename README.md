@@ -52,7 +52,7 @@ require("ipynb-peek").setup({
   text_objects = {},         -- false to disable; defaults: ic/ac, ]c/[c, ]e/[e, ]s/[s
   markdown = {
     enable = false,          -- markdown cells read as markdown in the buffer (see below)
-    conceal_prefix = true,   -- hide the leading "# " except on the cursor line
+    conceal_prefix = true,   -- hide the leading "# " (shown on the cursor line)
   },
   keymaps = {
     open = "<leader>jo",
@@ -109,8 +109,9 @@ ssh -L 8899:127.0.0.1:8899 host
 With `markdown.enable`, the markdown parser is injected into the `# ` lines of
 `# %% [markdown]` cells: headings, emphasis, links, lists and inline code get
 markdown highlighting, plain text loses the comment color, and the `# ` prefix
-is concealed (`conceallevel=2` for `.ipynb` windows) except on the cursor line.
-Code-cell comments are untouched, and the buffer text and the saved notebook do
+is concealed (`conceallevel=2` for `.ipynb` windows). The prefix shows again on
+the cursor line as far as `concealcursor` allows (the default `""` shows it in
+every mode). Code-cell comments are untouched, and the buffer text and the saved notebook do
 not change. Needs the `python`, `markdown` and `markdown_inline` treesitter
 parsers and treesitter highlighting on the buffer. Call `setup()` at startup,
 before the first Python buffer is highlighted.

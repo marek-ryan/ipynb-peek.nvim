@@ -91,6 +91,16 @@ describe("markdown cells", function()
     assert.are.same({}, captures_on_row(plain, 1))
   end)
 
+  it("raises conceallevel and keeps the user's concealcursor", function()
+    vim.o.conceallevel = 0
+    vim.o.concealcursor = "nc"
+    local bufnr = make_buffer(".ipynb")
+    vim.api.nvim_set_current_buf(bufnr)
+    assert.are.equal(2, vim.wo.conceallevel)
+    assert.are.equal("nc", vim.wo.concealcursor)
+    vim.o.concealcursor = ""
+  end)
+
   it("follows edits that change a cell's type", function()
     local bufnr, parser = make_buffer(".ipynb")
     vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { "# %%" })

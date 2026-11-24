@@ -107,7 +107,6 @@ local function set_window_options(win)
   if vim.wo[win].conceallevel < 2 then
     vim.wo[win][0].conceallevel = 2
   end
-  vim.wo[win][0].concealcursor = ""
 end
 
 function M.setup(user_opts)
