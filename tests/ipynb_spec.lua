@@ -147,8 +147,67 @@ describe("ipynb pure Lua reader/writer", function()
     local saved = table.concat(vim.fn.readfile(tmp), "\n")
     local decoded = vim.json.decode(saved)
     assert.are.equal(1, decoded.cells[1].execution_count)
-    assert.are.equal("ok\n", decoded.cells[1].outputs[1].text)
+    assert.are.same({ "ok\n" }, decoded.cells[1].outputs[1].text)
     assert.are.equal("c0", decoded.cells[1].id)
+    os.remove(tmp)
+  end)
+
+  it("stores kernel outputs as nbformat line lists and leaves outputs from disk alone", function()
+    local tmp = vim.fn.tempname() .. ".ipynb"
+    local function code_cell(id, source, outputs)
+      return {
+        id = id,
+        cell_type = "code",
+        metadata = vim.empty_dict(),
+        execution_count = vim.NIL,
+        outputs = outputs,
+        source = { source },
+      }
+    end
+    local initial = ipynb.encode_notebook({
+      nbformat = 4,
+      nbformat_minor = 5,
+      metadata = vim.empty_dict(),
+      cells = {
+        code_cell("c0", "a = 1", { { output_type = "stream", name = "stdout", text = "x\ny\n" } }),
+        code_cell("c1", "b = 2", {}),
+      },
+    })
+    vim.fn.writefile(vim.split(initial, "\n", { plain = true }), tmp, "b")
+
+    local bufnr = vim.api.nvim_create_buf(false, false)
+    vim.api.nvim_set_current_buf(bufnr)
+    ipynb.read_buffer(bufnr, tmp)
+    ipynb.update_cell_outputs(bufnr, 1, 1, {
+      { output_type = "stream", name = "stdout", text = "one\r\ntwo\rthree\nfour" },
+      {
+        output_type = "display_data",
+        metadata = {},
+        data = {
+          ["text/plain"] = "<Figure>",
+          ["text/html"] = "<b>\nbold\226\128\168</b>\n",
+          ["text/markdown"] = "",
+          ["image/svg+xml"] = "<svg>\n</svg>",
+          ["image/png"] = "aGk=\n",
+          ["application/json"] = { key = "1\n2" },
+        },
+      },
+    })
+    ipynb.write_buffer(bufnr, tmp)
+
+    local saved = table.concat(vim.fn.readfile(tmp, "b"), "\n")
+    local decoded = vim.json.decode(saved)
+    assert.are.equal("x\ny\n", decoded.cells[1].outputs[1].text)
+
+    local outputs = decoded.cells[2].outputs
+    assert.are.same({ "one\r\n", "two\r", "three\n", "four" }, outputs[1].text)
+    local data = outputs[2].data
+    assert.are.same({ "<Figure>" }, data["text/plain"])
+    assert.are.same({ "<b>\n", "bold\226\128\168", "</b>\n" }, data["text/html"])
+    assert.are.same({ "<svg>\n", "</svg>" }, data["image/svg+xml"])
+    assert.are.equal("aGk=\n", data["image/png"])
+    assert.are.equal("1\n2", data["application/json"].key)
+    assert.is_not_nil(saved:find('"text/markdown": []', 1, true))
     os.remove(tmp)
   end)
 end)
