@@ -236,6 +236,8 @@ class TestRenderHelpers(unittest.TestCase):
         self.assertEqual(render.sanitize_html("<b><i>x</b></i></p>y"), "<b><i>x</i></b>y")
         self.assertEqual(render.sanitize_html("<table><tr><td>v"), "<table><tr><td>v</td></tr></table>")
         self.assertEqual(render.sanitize_html("<br/><hr><span/>"), "<br><hr><span></span>")
+        self.assertEqual(render.sanitize_html('a <b and c'), "a &lt;b and c")
+        self.assertEqual(render.sanitize_html("<script>x"), "")
 
     def test_unclosed_markdown_html_stays_inside_its_cell(self):
         cells = [
@@ -264,6 +266,14 @@ class TestRenderHelpers(unittest.TestCase):
             "<details><summary>More</summary>\n<p>Body <strong>x</strong></p>\n</details>\n<p>after</p>",
         )
         self.assertTrue(render.render_markdown("<div>\n\ntext").endswith("<p>text</p>\n</div>"))
+        boxed = render.render_markdown(
+            '<table><tr><td>\n<span style="color: #181">Intro\n\nMore **text**\n</span>\n</td></tr></table>'
+        )
+        self.assertEqual(
+            boxed,
+            '<table><tr><td>\n<span style="color: #181">Intro\n'
+            "<p>More <strong>text</strong>\n</p>\n</span></td></tr></table>",
+        )
 
     def test_markdown_html_block_rules_follow_commonmark(self):
         cases = {
@@ -271,12 +281,16 @@ class TestRenderHelpers(unittest.TestCase):
             "<Tab> to complete": "<p>&lt;Tab&gt; to complete</p>",
             "<Tab>": "<p>&lt;Tab&gt;</p>",
             "<b and c\nmore": "<p>&lt;b and c\nmore</p>",
+            "<div and c\nmore": "&lt;div and c\nmore",
             '<img src="https://x.io/a.png" width="20">': '<img src="https://x.io/a.png" width="20">',
             "<!-- note\n\n<b>hidden</b> -->\nshown": "\n<p>shown</p>",
             "<script>\n\nalert(1)\n</script>": "",
             "<pre>\na\n\nb</pre>": "<pre>\na\n\nb</pre>",
             "Intro\n<div>block</div>": "<p>Intro</p>\n<div>block</div>",
             "Intro\n<b>x</b>": "<p>Intro\n<b>x</b></p>",
+            "<table><tr><td>\n<span>a\n\nb</span>\n    </td>\n</tr></table>": (
+                "<table><tr><td>\n<span>a\n<p>b</p>\n    </span></td>\n</tr></table>"
+            ),
         }
         for md, expected in cases.items():
             self.assertEqual(render.render_markdown(md), expected, md)

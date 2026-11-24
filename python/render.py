@@ -175,9 +175,6 @@ _SAFE_DATA_IMAGE_RE = re.compile(
 # elements, selectors or script lookups.
 _USER_PREFIX = "user-content-"
 _SHARED_CLASSES: frozenset[str] = frozenset({"dataframe"})
-# Containers a raw HTML block may leave open around the following markdown
-# blocks of the same cell (e.g. <details> with a markdown body).
-_CARRY_TAGS: frozenset[str] = frozenset({"blockquote", "details", "div"})
 # Inline styles keep layout and color only: no positioning, no url(), no expressions.
 _SAFE_CSS_PROPS: frozenset[str] = frozenset(
     {
@@ -341,20 +338,24 @@ def sanitize_html(
 ) -> str:
     """Sanitize untrusted HTML using an allowlist HTMLParser.
 
-    The result is balanced: unmatched end tags are dropped and open elements
-    closed. With carry, the list holds container tags left open by an earlier
-    fragment on input and the ones this fragment leaves open on return.
+    Unmatched end tags are dropped and open elements closed, so the result is
+    balanced. With carry, open elements are handed over instead: the list holds
+    the tags left open by earlier fragments on input and after this one on
+    return, and the caller closes them (render_markdown does at the cell end,
+    so markdown between HTML blocks nests as in Jupyter).
     With asset_token set, relative img sources are routed through /asset.
     """
     parser = _AllowlistSanitizer(asset_token, carry)
     parser.feed(raw_html)
+    # An unterminated tag at the end stays visible as text instead of vanishing.
+    tail, parser.rawdata = parser.rawdata, ""
+    if tail:
+        parser.handle_data(tail)
     parser.close()
-    keep = 0
     if carry is not None:
-        while keep < len(parser.open_tags) and parser.open_tags[keep] in _CARRY_TAGS:
-            keep += 1
-        carry[:] = parser.open_tags[:keep]
-    return "".join(parser.out) + _closing_tags(parser.open_tags[keep:])
+        carry[:] = parser.open_tags
+        return "".join(parser.out)
+    return "".join(parser.out) + _closing_tags(parser.open_tags)
 
 
 def highlight_code(code: str, language: str = "python") -> str:
@@ -545,10 +546,12 @@ def _html_block_start(line: str) -> tuple[int, re.Pattern[str] | None] | None:
     """CommonMark HTML block start as (type, end marker), or None.
 
     Type 7 (a line holding one complete tag) only counts for tags the
-    sanitizer knows, so unknown tags such as <Tab> stay text.
+    sanitizer knows, so unknown tags such as <Tab> stay text. Indentation is
+    ignored since there are no indented code blocks here; notebooks often
+    indent raw HTML.
     """
-    s = line.lstrip(" ")
-    if len(line) - len(s) > 3 or not s.startswith("<"):
+    s = line.lstrip()
+    if not s.startswith("<"):
         return None
     for kind, (start, end) in enumerate(_HTML_RAW_BLOCKS, 1):
         if start.match(s):
