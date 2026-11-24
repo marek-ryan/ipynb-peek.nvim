@@ -1242,11 +1242,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     session = NotebookSession()
-    try:
-        httpd = start_http_server(session, args.port)
-    except OSError as exc:
-        session.emit({"type": "fatal", "error": bind_error(args.port, exc)})
-        return 2
+    # A fixed port may still be held by the previous server while it shuts down.
+    deadline = time.monotonic() + (1.5 if args.port else 0)
+    while True:
+        try:
+            httpd = start_http_server(session, args.port)
+            break
+        except OSError as exc:
+            if exc.errno == errno.EADDRINUSE and time.monotonic() < deadline:
+                time.sleep(0.1)
+                continue
+            session.emit({"type": "fatal", "error": bind_error(args.port, exc)})
+            return 2
 
     def _handle_sig(_signum: int, _frame: Any) -> None:
         # Never acquire locks inside a signal handler; unwind to finally:.
@@ -1277,9 +1284,9 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit:
         pass
     finally:
-        session.close()
         httpd.shutdown()
         httpd.server_close()
+        session.close()
 
     return 0
 

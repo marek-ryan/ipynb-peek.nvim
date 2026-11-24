@@ -55,6 +55,29 @@ describe("server.start with a fixed port", function()
     assert.are.equal("http://127.0.0.1:" .. port .. "/?token=" .. server.token, server.url)
   end)
 
+  it("reopens on the same port right after a stop", function()
+    local port = free_port()
+    local ready = 0
+    local opts = {
+      server_script = script,
+      port = port,
+      on_ready = function()
+        ready = ready + 1
+      end,
+    }
+    assert.is_true(server.start(opts))
+    assert.is_true(vim.wait(10000, function()
+      return ready == 1
+    end))
+    server.stop()
+    assert.is_true(server.start(opts))
+    assert.is_true(vim.wait(10000, function()
+      return ready == 2 or server.error ~= nil
+    end))
+    assert.is_nil(server.error)
+    assert.are.equal(port, server.port)
+  end)
+
   it("reports a taken port as the startup error", function()
     local holder = vim.uv.new_tcp()
     holder:bind("127.0.0.1", 0)

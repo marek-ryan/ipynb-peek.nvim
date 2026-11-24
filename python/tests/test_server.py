@@ -417,6 +417,25 @@ class TestStdioProtocol(unittest.TestCase):
         self.assertEqual(msg["type"], "fatal")
         self.assertIn(f"port {port} is already in use", msg["error"])
 
+    def test_fixed_port_waits_for_the_previous_server_to_release_it(self):
+        holder = socket.socket()
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        release = threading.Timer(0.4, holder.close)
+        release.start()
+        proc = self._spawn("--port", str(port))
+        try:
+            assert proc.stdout
+            ready = json.loads(proc.stdout.readline())
+            self.assertEqual(ready["type"], "ready")
+            self.assertEqual(ready["port"], port)
+        finally:
+            release.cancel()
+            holder.close()
+            proc.terminate()
+            proc.communicate(timeout=10)
+
     def test_stdio_ready_sync_dag_query_and_clean_eof_exit(self):
         proc = self._spawn()
         assert proc.stdin and proc.stdout
