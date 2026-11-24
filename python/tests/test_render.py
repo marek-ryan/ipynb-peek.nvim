@@ -223,6 +223,10 @@ class TestRenderHelpers(unittest.TestCase):
             "margin-top: -2000px; padding: 0 -1em": "",
             "width: 9000px; font-size: 400em": "",
             "width: calc(1px + 1px); color: var(--bg)": "",
+            "margin: 0 0-300px": "",
+            "white-space: pre-wrap; display: inline-block": (
+                "white-space: pre-wrap; display: inline-block"
+            ),
             "color: #1a7f37; font-weight: 700": "color: #1a7f37; font-weight: 700",
         }
         for style, expected in cases.items():

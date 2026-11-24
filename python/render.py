@@ -189,7 +189,8 @@ _SAFE_CSS_PROPS: frozenset[str] = frozenset(
 _SAFE_CSS_VALUE_RE = re.compile(r"^[#\w\s.,%()+-]+$")
 _CSS_FUNCS: frozenset[str] = frozenset({"rgb", "rgba", "hsl", "hsla"})
 _CSS_FUNC_RE = re.compile(r"([\w-]+)\s*\(")
-_CSS_NUMBER_RE = re.compile(r"(?<![#\w.])(-?)(\d*\.?\d+)([a-z%]*)")
+_CSS_NUMBER_RE = re.compile(r"(?<![#\w.])(\d*\.?\d+)([a-z%]*)")
+_CSS_NEGATIVE_RE = re.compile(r"-[\d.]")
 # Largest value accepted per unit. Viewport and unknown units are rejected, as
 # are negative values, so a box cannot be sized to the window or pulled over
 # neighboring cells.
@@ -205,9 +206,12 @@ def _safe_css_value(value: str) -> bool:
         return False
     if any(fn not in _CSS_FUNCS for fn in _CSS_FUNC_RE.findall(lowered)):
         return False
-    for sign, number, unit in _CSS_NUMBER_RE.findall(lowered):
+    # Catches minus signs glued to a number too: "0-300px" is "0 -300px".
+    if _CSS_NEGATIVE_RE.search(lowered):
+        return False
+    for number, unit in _CSS_NUMBER_RE.findall(lowered):
         limit = _CSS_UNIT_MAX.get(unit)
-        if sign or limit is None or float(number) > limit:
+        if limit is None or float(number) > limit:
             return False
     return True
 
