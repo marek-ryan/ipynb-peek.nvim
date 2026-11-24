@@ -324,6 +324,30 @@ class TestRenderHelpers(unittest.TestCase):
         exported = render.render_markdown('see <img src="b.png"> here', token="tok", export=True)
         self.assertIn('<img src="b.png">', exported)
 
+    def test_markdown_link_and_image_attributes_keep_source_text(self):
+        link = '<a href="{}" target="_blank" rel="noopener noreferrer">x</a>'
+        cases = {
+            '[x](http://a/<span title="a b=c">)': link.format(
+                "http://a/&lt;span title=&quot;a b=c&quot;&gt;"
+            ),
+            "[x](http://a/$y$) z": link.format("http://a/$y$") + " z",
+            "[x](http://a/`y`) z": link.format("http://a/`y`") + " z",
+            '![<span title="a b=c">](https://e.io/u.png)': (
+                '<img src="https://e.io/u.png" alt="&lt;span title=&quot;a b=c&quot;&gt;">'
+            ),
+            "![`y` $z$](https://e.io/u.png)": '<img src="https://e.io/u.png" alt="`y` $z$">',
+            '![a](https://e.io/<b title="a b=c">.png)': (
+                '<img src="https://e.io/&lt;b title=&quot;a b=c&quot;&gt;.png" alt="a">'
+            ),
+            '<span title="$y$ `c`">t</span>': '<span title="$y$ `c`">t</span>',
+            "<b>a [x](http://a/</b>) b": "<b>a " + link.format("http://a/&lt;/b&gt;") + " b</b>",
+            "a \x00PH0\x00 `c`": "a \ufffdPH0\ufffd <code>c</code>",
+        }
+        for md, expected in cases.items():
+            for export in (False, True):
+                rendered = render.render_markdown(md, export=export)
+                self.assertEqual(rendered, f"<p>{expected}</p>", md)
+
     def test_live_script_carries_csp_nonce(self):
         cells = [{"cell_type": "code", "source": "x", "status": "busy"}]
         live = render.render_document(cells, title="t", token="tok", nonce="n0nce")

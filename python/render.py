@@ -440,20 +440,51 @@ def _parse_tag_attrs(raw_tag: str, name_len: int) -> list[tuple[str, str | None]
     return attrs
 
 
+_PLACEHOLDER_RE = re.compile(r"\x00PH(\d+)\x00")
+
+
 def _render_inline(text: str, token: str = "", *, export: bool = False) -> str:
-    placeholders: list[str] = []
+    # A fragment is finished HTML, or (name, open tag) / (name, None) for an
+    # inline tag that is balanced only once it is known to be rendered.
+    fragments: list[str | tuple[str, str | None]] = []
+    sources: list[str] = []
     open_tags: list[str] = []
     asset_token = None if export else token
 
-    def stash(fragment: str) -> str:
-        key = f"\x00PH{len(placeholders)}\x00"
-        placeholders.append(fragment)
-        return key
+    def stash(fragment: str | tuple[str, str | None], source: str) -> str:
+        fragments.append(fragment)
+        sources.append(source)
+        return f"\x00PH{len(fragments) - 1}\x00"
 
-    s = re.sub(r"`([^`\n]+)`", lambda m: stash(f"<code>{html.escape(m.group(1))}</code>"), text)
+    def as_source(s: str) -> str:
+        # Attribute values get the text as written, never rendered fragments.
+        return _PLACEHOLDER_RE.sub(lambda m: as_source(sources[int(m.group(1))]), s)
+
+    def emit(fragment: str | tuple[str, str | None]) -> str:
+        if isinstance(fragment, str):
+            return expand(fragment)
+        name, tag = fragment
+        if tag is not None:
+            open_tags.append(name)
+            return tag
+        if name not in open_tags:
+            return ""
+        closed: list[str] = []
+        while not closed or closed[-1] != name:
+            closed.append(open_tags.pop())
+        return "".join(f"</{t}>" for t in closed)
+
+    def expand(s: str) -> str:
+        return _PLACEHOLDER_RE.sub(lambda m: emit(fragments[int(m.group(1))]), s)
+
+    s = re.sub(
+        r"`([^`\n]+)`",
+        lambda m: stash(f"<code>{html.escape(m.group(1))}</code>", m.group(0)),
+        text.replace("\x00", "\ufffd"),
+    )
     s = re.sub(
         r"(?<!\$)\$(?!\$)(?!\s)([^$\n]+?)(?<!\s)\$(?!\$)",
-        lambda m: stash(render_math(m.group(1), display=False)),
+        lambda m: stash(render_math(as_source(m.group(1)), display=False), m.group(0)),
         s,
     )
 
@@ -463,37 +494,35 @@ def _render_inline(text: str, token: str = "", *, export: bool = False) -> str:
         if name not in _INLINE_TAGS:
             return raw
         if raw.startswith("</"):
-            if name not in open_tags:
-                return stash("")
-            closed: list[str] = []
-            while not closed or closed[-1] != name:
-                closed.append(open_tags.pop())
-            return stash("".join(f"</{t}>" for t in closed))
-        tag = f"<{name}{_format_safe_attrs(name, _parse_tag_attrs(raw, len(name)), asset_token)}>"
+            return stash((name, None), raw)
+        attrs = _format_safe_attrs(name, _parse_tag_attrs(as_source(raw), len(name)), asset_token)
+        tag = f"<{name}{attrs}>"
         if name in _VOID_TAGS:
-            return stash(tag)
+            return stash(tag, raw)
         if raw.endswith("/>"):
-            return stash(f"{tag}</{name}>")
-        open_tags.append(name)
-        return stash(tag)
+            return stash(f"{tag}</{name}>", raw)
+        return stash((name, tag), raw)
 
     s = _HTML_TAG_RE.sub(repl_tag, s)
 
     def repl_img(match: re.Match[str]) -> str:
-        alt = html.escape(match.group(1), quote=True)
-        raw_url = match.group(2).strip()
+        alt = html.escape(as_source(match.group(1)), quote=True)
+        raw_url = as_source(match.group(2)).strip()
         if not _is_safe_url(raw_url, allow_data_image=True):
-            return stash(alt)
+            return stash(alt, match.group(0))
         url = _rewrite_asset_url(raw_url, token, export=export)
-        return stash(f'<img src="{html.escape(url, quote=True)}" alt="{alt}">')
+        return stash(f'<img src="{html.escape(url, quote=True)}" alt="{alt}">', match.group(0))
 
     def repl_link(match: re.Match[str]) -> str:
         label = html.escape(match.group(1))
-        raw_url = match.group(2).strip()
+        raw_url = as_source(match.group(2)).strip()
         if not _is_safe_url(raw_url, allow_data_image=False):
-            return stash(label)
-        safe_href = html.escape(raw_url, quote=True)
-        return stash(f'<a href="{safe_href}" target="_blank" rel="noopener noreferrer">{label}</a>')
+            return stash(label, match.group(0))
+        href = html.escape(raw_url, quote=True)
+        return stash(
+            f'<a href="{href}" target="_blank" rel="noopener noreferrer">{label}</a>',
+            match.group(0),
+        )
 
     s = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", repl_img, s)
     s = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", repl_link, s)
@@ -503,11 +532,8 @@ def _render_inline(text: str, token: str = "", *, export: bool = False) -> str:
     s = re.sub(r"~~(.+?)~~", r"<del>\1</del>", s)
     s = re.sub(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", r"<em>\1</em>", s)
     s = re.sub(r"(?<!\w)_([^_]+)_(?!\w)", r"<em>\1</em>", s)
-
-    # Later fragments may embed earlier keys (e.g. code inside a link label).
-    for idx in range(len(placeholders) - 1, -1, -1):
-        s = s.replace(f"\x00PH{idx}\x00", placeholders[idx])
-    return s + _closing_tags(open_tags)
+    out = expand(s)
+    return out + _closing_tags(open_tags)
 
 
 _TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$")
