@@ -1,15 +1,14 @@
 local markdown = require("ipynb-peek.markdown")
 
+-- Parsers come from the runtimepath, or from IPYNB_PEEK_PARSER_DIR for local
+-- runs (e.g. ~/.local/share/nvim/site/parser).
+local parser_dir = vim.env.IPYNB_PEEK_PARSER_DIR
+if parser_dir and parser_dir ~= "" then
+  vim.opt.runtimepath:append(vim.fn.fnamemodify(parser_dir, ":p:h:h"))
+end
+
 local function has_parser(lang)
   local ok, added = pcall(vim.treesitter.language.add, lang)
-  if ok and added then
-    return true
-  end
-  local path = vim.fn.expand("~/.local/share/nvim/site/parser/" .. lang .. ".so")
-  if vim.fn.filereadable(path) == 0 then
-    return false
-  end
-  ok, added = pcall(vim.treesitter.language.add, lang, { path = path })
   return ok and added == true
 end
 
