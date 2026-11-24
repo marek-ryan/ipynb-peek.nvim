@@ -68,7 +68,11 @@ local aug = vim.api.nvim_create_augroup("IpynbPeek", { clear = true })
 ipynb.setup_autocmds()
 
 function M.setup(opts)
-  M.config = vim.tbl_deep_extend("force", M.config, opts or {})
+  opts = opts or {}
+  if type(opts.markdown) == "boolean" then
+    opts = vim.tbl_extend("force", opts, { markdown = { enable = opts.markdown } })
+  end
+  M.config = vim.tbl_deep_extend("force", M.config, opts)
   ipynb.setup_autocmds()
   if M.config.markdown and M.config.markdown.enable then
     require("ipynb-peek.markdown").setup(M.config.markdown)

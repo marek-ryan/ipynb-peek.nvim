@@ -199,6 +199,13 @@ describe("markdown cells", function()
     assert.are.equal("@tag.html", vim.api.nvim_get_hl(0, { name = "@tag.ipynb_html" }).link)
   end)
 
+  it("accepts a boolean markdown option", function()
+    local peek = require("ipynb-peek")
+    peek.setup({ browser = false, markdown = true })
+    assert.is_true(peek.config.markdown.enable)
+    assert.is_true(peek.config.markdown.conceal_prefix)
+  end)
+
   it("raises conceallevel and keeps the user's concealcursor", function()
     vim.o.conceallevel = 0
     vim.o.concealcursor = "nc"
