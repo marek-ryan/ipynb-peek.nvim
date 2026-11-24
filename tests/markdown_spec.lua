@@ -77,6 +77,8 @@ describe("markdown cells", function()
     return
   end
 
+  local ts_indent = { comment_parsers = { comment = true } }
+  package.loaded["nvim-treesitter.indent"] = package.loaded["nvim-treesitter.indent"] or ts_indent
   markdown.setup({ conceal_prefix = true })
 
   it("injects markdown into markdown cells only", function()
@@ -132,6 +134,12 @@ describe("markdown cells", function()
     vim.cmd("buffer " .. bufnr)
     assert.are_not.equal(first, check())
     vim.cmd("bwipeout! " .. bufnr)
+  end)
+
+  it("keeps nvim-treesitter's indentexpr on the python tree", function()
+    local indent = package.loaded["nvim-treesitter.indent"]
+    assert.is_true(indent.comment_parsers.ipynb_markdown)
+    assert.is_true(indent.comment_parsers.ipynb_html)
   end)
 
   it("adds no html folds across code cells", function()

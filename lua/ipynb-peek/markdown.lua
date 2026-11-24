@@ -27,6 +27,7 @@ local CELL_INJECTION = [[
 local opts = { conceal_prefix = true }
 local initialized = false
 local registered = false
+local indent_patched = false
 local row_cache = {}
 
 local function queries_dir()
@@ -47,6 +48,21 @@ local function register_language()
     end
     if alias == LANG then
       registered = ok and added == true
+    end
+  end
+end
+
+-- nvim-treesitter's indentexpr indents by the smallest tree whose root spans
+-- the line, and the combined cell trees span the code cells between them.
+local function skip_in_ts_indent()
+  if indent_patched then
+    return
+  end
+  indent_patched = true
+  local ok, indent = pcall(require, "nvim-treesitter.indent")
+  if ok and type(indent) == "table" and type(indent.comment_parsers) == "table" then
+    for alias in pairs(ALIASES) do
+      indent.comment_parsers[alias] = true
     end
   end
 end
@@ -160,6 +176,7 @@ function M.attach(buf)
     return
   end
   register_language()
+  skip_in_ts_indent()
   local source = {}
   for _, file in ipairs(vim.treesitter.query.get_files("python", "injections")) do
     source[#source + 1] = table.concat(vim.fn.readfile(file), "\n")

@@ -131,6 +131,9 @@ takes a restart.
   markdown cells until it closes, and briefly does so while typing a fence.
   Code cells keep their own highlighting with most colorschemes; one that colors
   `@markup.raw.block` itself also tints the code cells such a construct spans.
+- The combined trees span the code cells between markdown cells, so they are
+  registered as comment parsers with nvim-treesitter's `indentexpr`, which
+  would otherwise indent code-cell lines by the markdown tree.
 - Each edit in a notebook rescans its tree for injections: about 6 ms per
   keystroke on a 400-line notebook, against 2 ms without the feature.
 
