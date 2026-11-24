@@ -342,6 +342,9 @@ class TestRenderHelpers(unittest.TestCase):
             '<span title="$y$ `c`">t</span>': '<span title="$y$ `c`">t</span>',
             "<b>a [x](http://a/</b>) b": "<b>a " + link.format("http://a/&lt;/b&gt;") + " b</b>",
             "a \x00PH0\x00 `c`": "a \ufffdPH0\ufffd <code>c</code>",
+            '<a id="s1"></a> [Go](#s1)': (
+                '<a id="user-content-s1"></a> <a href="#user-content-s1">Go</a>'
+            ),
         }
         for md, expected in cases.items():
             for export in (False, True):

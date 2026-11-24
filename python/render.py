@@ -518,7 +518,9 @@ def _render_inline(text: str, token: str = "", *, export: bool = False) -> str:
         raw_url = as_source(match.group(2)).strip()
         if not _is_safe_url(raw_url, allow_data_image=False):
             return stash(label, match.group(0))
-        href = html.escape(raw_url, quote=True)
+        href = html.escape(_namespace_attr("href", raw_url), quote=True)
+        if raw_url.startswith("#"):
+            return stash(f'<a href="{href}">{label}</a>', match.group(0))
         return stash(
             f'<a href="{href}" target="_blank" rel="noopener noreferrer">{label}</a>',
             match.group(0),
