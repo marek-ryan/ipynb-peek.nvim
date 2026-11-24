@@ -50,6 +50,10 @@ require("ipynb-peek").setup({
   copy_url = false,          -- with browser = false, also copy the URL over OSC 52 (works through SSH)
   port = nil,                -- fixed preview port; nil picks a random free one
   text_objects = {},         -- false to disable; defaults: ic/ac, ]c/[c, ]e/[e, ]s/[s
+  markdown = {
+    enable = false,          -- markdown cells read as markdown in the buffer (see below)
+    conceal_prefix = true,   -- hide the leading "# " except on the cursor line
+  },
   keymaps = {
     open = "<leader>jo",
     close = "<leader>jc",
@@ -99,6 +103,31 @@ ssh -L 8899:127.0.0.1:8899 host
 ```
 
 `:IpynbPeekOpen` notifies `http://127.0.0.1:8899/?token=...`; open it in the local browser. With `copy_url = true` the URL also lands in the local clipboard over OSC 52, if the terminal allows it. Use the same port on both ends: the server only accepts `127.0.0.1:PORT` and `localhost:PORT` as the `Host`, and every request still needs the token. A taken port fails the open with a clear error instead of falling back to a random one.
+
+### Markdown cells in the buffer
+
+With `markdown.enable`, the markdown parser is injected into the `# ` lines of
+`# %% [markdown]` cells: headings, emphasis, links, lists and inline code get
+markdown highlighting, plain text loses the comment color, and the `# ` prefix
+is concealed (`conceallevel=2` for `.ipynb` windows) except on the cursor line.
+Code-cell comments are untouched, and the buffer text and the saved notebook do
+not change. Needs the `python`, `markdown` and `markdown_inline` treesitter
+parsers and treesitter highlighting on the buffer. Call `setup()` at startup,
+before the first Python buffer is highlighted.
+
+[render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim)
+renders these injected regions too when `python` is in its `file_types`; the
+`ignore` hook keeps it off plain `.py` files:
+
+```lua
+require("render-markdown").setup({
+  file_types = { "markdown", "python" },
+  ignore = function(buf)
+    return vim.bo[buf].filetype == "python"
+      and not vim.api.nvim_buf_get_name(buf):match("%.ipynb$")
+  end,
+})
+```
 
 ## Commands & Motions
 

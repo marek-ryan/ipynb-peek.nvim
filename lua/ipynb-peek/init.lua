@@ -56,6 +56,11 @@ M.config = {
     goto_cell = "<leader>jg",
   },
   text_objects = {},
+  --- Markdown cells as markdown in the buffer (needs the python and markdown parsers).
+  markdown = {
+    enable = false,
+    conceal_prefix = true,
+  },
 }
 
 local aug = vim.api.nvim_create_augroup("IpynbPeek", { clear = true })
@@ -65,6 +70,9 @@ ipynb.setup_autocmds()
 function M.setup(opts)
   M.config = vim.tbl_deep_extend("force", M.config, opts or {})
   ipynb.setup_autocmds()
+  if M.config.markdown and M.config.markdown.enable then
+    require("ipynb-peek.markdown").setup(M.config.markdown)
+  end
 end
 
 vim.api.nvim_create_autocmd("VimLeavePre", {

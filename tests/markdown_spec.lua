@@ -1,0 +1,102 @@
+local markdown = require("ipynb-peek.markdown")
+
+local function has_parser(lang)
+  local ok, added = pcall(vim.treesitter.language.add, lang)
+  if ok and added then
+    return true
+  end
+  local path = vim.fn.expand("~/.local/share/nvim/site/parser/" .. lang .. ".so")
+  if vim.fn.filereadable(path) == 0 then
+    return false
+  end
+  ok, added = pcall(vim.treesitter.language.add, lang, { path = path })
+  return ok and added == true
+end
+
+local available = has_parser("python") and has_parser("markdown") and has_parser("markdown_inline")
+
+local lines = {
+  "# %% [markdown]",
+  "# # Title",
+  "#",
+  "# Some **bold** text",
+  "",
+  "# %%",
+  "# a code comment",
+  "x = 1",
+}
+
+local function make_buffer(name)
+  local bufnr = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(bufnr, vim.fn.tempname() .. name)
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+  vim.treesitter.start(bufnr, "python")
+  local parser = vim.treesitter.get_parser(bufnr, "python")
+  parser:parse(true)
+  return bufnr, parser
+end
+
+local function captures_on_row(bufnr, row)
+  local query = vim.treesitter.query.get("python", "highlights")
+  local root = vim.treesitter.get_parser(bufnr, "python"):trees()[1]:root()
+  local found = {}
+  for id, node, metadata in query:iter_captures(root, bufnr, row, row + 1) do
+    local name = query.captures[id]
+    if name == "ipynb_peek.markdown" or name == "conceal" then
+      local r = vim.treesitter.get_range(node, bufnr, metadata[id])
+      found[name] = { r[1], r[2], r[4], r[5] }
+    end
+  end
+  return found
+end
+
+local function has_capture(bufnr, row, col, wanted)
+  for _, cap in ipairs(vim.treesitter.get_captures_at_pos(bufnr, row, col)) do
+    if cap.capture == wanted then
+      return true
+    end
+  end
+  return false
+end
+
+describe("markdown cells", function()
+  if not available then
+    pending("needs the python, markdown and markdown_inline parsers")
+    return
+  end
+
+  markdown.setup({ conceal_prefix = true })
+
+  it("injects markdown into markdown cells only", function()
+    local bufnr, parser = make_buffer(".ipynb")
+    assert.is_not_nil(parser:children().markdown)
+    assert.is_true(has_capture(bufnr, 1, 4, "markup.heading.1"))
+    assert.is_true(has_capture(bufnr, 3, 9, "markup.strong"))
+    assert.is_false(has_capture(bufnr, 6, 4, "markup.heading.1"))
+  end)
+
+  it("conceals the prefix and highlights the text after it", function()
+    local bufnr = make_buffer(".ipynb")
+    local found = captures_on_row(bufnr, 1)
+    assert.are.same({ 1, 0, 1, 2 }, found.conceal)
+    assert.are.same({ 1, 2, 1, 9 }, found["ipynb_peek.markdown"])
+    assert.are.same({ 2, 0, 2, 1 }, captures_on_row(bufnr, 2).conceal)
+  end)
+
+  it("leaves markers, code comments and non-notebook buffers alone", function()
+    local bufnr = make_buffer(".ipynb")
+    assert.are.same({}, captures_on_row(bufnr, 0))
+    assert.are.same({}, captures_on_row(bufnr, 6))
+    local plain, parser = make_buffer(".py")
+    assert.is_nil(parser:children().markdown)
+    assert.are.same({}, captures_on_row(plain, 1))
+  end)
+
+  it("follows edits that change a cell's type", function()
+    local bufnr, parser = make_buffer(".ipynb")
+    vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { "# %%" })
+    parser:parse(true)
+    assert.are.same({}, captures_on_row(bufnr, 1))
+    assert.is_false(has_capture(bufnr, 1, 4, "markup.heading.1"))
+  end)
+end)
