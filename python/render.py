@@ -414,8 +414,35 @@ def _rewrite_asset_url(url: str, token: str, *, export: bool = False) -> str:
     return f"/asset?path={encoded}"
 
 
+_INLINE_TAGS: frozenset[str] = frozenset(
+    {
+        "a", "b", "br", "code", "em", "i", "img", "kbd", "mark", "s", "small", "span",
+        "strong", "sub", "sup", "u",
+    }
+)
+_HTML_ATTR = r"""\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?"""
+_HTML_TAG_RE = re.compile(
+    rf"<[A-Za-z][A-Za-z0-9-]*(?:{_HTML_ATTR})*\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>"
+)
+_HTML_TAG_NAME_RE = re.compile(r"</?([A-Za-z][A-Za-z0-9-]*)")
+_HTML_ATTR_RE = re.compile(r"""([A-Za-z_:][\w.:-]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?""")
+
+
+def _parse_tag_attrs(raw_tag: str, name_len: int) -> list[tuple[str, str | None]]:
+    body = raw_tag[name_len + 1 :].rstrip(">").rstrip("/")
+    attrs: list[tuple[str, str | None]] = []
+    for match in _HTML_ATTR_RE.finditer(body):
+        value = match.group(2)
+        if value and value[0] in "\"'":
+            value = value[1:-1]
+        attrs.append((match.group(1), html.unescape(value) if value is not None else None))
+    return attrs
+
+
 def _render_inline(text: str, token: str = "", *, export: bool = False) -> str:
     placeholders: list[str] = []
+    open_tags: list[str] = []
+    asset_token = None if export else token
 
     def stash(fragment: str) -> str:
         key = f"\x00PH{len(placeholders)}\x00"
@@ -428,6 +455,28 @@ def _render_inline(text: str, token: str = "", *, export: bool = False) -> str:
         lambda m: stash(render_math(m.group(1), display=False)),
         s,
     )
+
+    def repl_tag(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        name = _HTML_TAG_NAME_RE.match(raw).group(1).lower()
+        if name not in _INLINE_TAGS:
+            return raw
+        if raw.startswith("</"):
+            if name not in open_tags:
+                return stash("")
+            closed: list[str] = []
+            while not closed or closed[-1] != name:
+                closed.append(open_tags.pop())
+            return stash("".join(f"</{t}>" for t in closed))
+        tag = f"<{name}{_format_safe_attrs(name, _parse_tag_attrs(raw, len(name)), asset_token)}>"
+        if name in _VOID_TAGS:
+            return stash(tag)
+        if raw.endswith("/>"):
+            return stash(f"{tag}</{name}>")
+        open_tags.append(name)
+        return stash(tag)
+
+    s = _HTML_TAG_RE.sub(repl_tag, s)
 
     def repl_img(match: re.Match[str]) -> str:
         alt = html.escape(match.group(1), quote=True)
@@ -454,9 +503,10 @@ def _render_inline(text: str, token: str = "", *, export: bool = False) -> str:
     s = re.sub(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", r"<em>\1</em>", s)
     s = re.sub(r"(?<!\w)_([^_]+)_(?!\w)", r"<em>\1</em>", s)
 
-    for idx, frag in enumerate(placeholders):
-        s = s.replace(f"\x00PH{idx}\x00", frag)
-    return s
+    # Later fragments may embed earlier keys (e.g. code inside a link label).
+    for idx in range(len(placeholders) - 1, -1, -1):
+        s = s.replace(f"\x00PH{idx}\x00", placeholders[idx])
+    return s + _closing_tags(open_tags)
 
 
 _TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$")
@@ -465,19 +515,70 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _HR_RE = re.compile(r"^\s*([-*_])(?:\s*\1){2,}\s*$")
 _UL_RE = re.compile(r"^\s*[-*+]\s+")
 _OL_RE = re.compile(r"^\s*\d+\.\s+")
-_HTML_BLOCK_RE = re.compile(r"^\s{0,3}</?([A-Za-z][A-Za-z0-9]*)(?:\s|/?>|$)")
-# Tags that may interrupt a paragraph (CommonMark HTML block type 6, trimmed).
+# CommonMark HTML blocks 1-5: raw until the end marker, blank lines included.
+_HTML_RAW_BLOCKS: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
+    (
+        re.compile(r"<(?:pre|script|style|textarea)(?:\s|>|$)", re.IGNORECASE),
+        re.compile(r"</(?:pre|script|style|textarea)>", re.IGNORECASE),
+    ),
+    (re.compile(r"<!--"), re.compile(r"-->")),
+    (re.compile(r"<\?"), re.compile(r"\?>")),
+    (re.compile(r"<![A-Za-z]"), re.compile(r">")),
+    (re.compile(r"<!\[CDATA\["), re.compile(r"\]\]>")),
+)
+_HTML_BLOCK_START_RE = re.compile(r"</?([A-Za-z][A-Za-z0-9]*)(?:\s|/?>|$)")
+# CommonMark HTML block type 6: these may interrupt a paragraph.
 _HTML_BLOCK_TAGS: frozenset[str] = frozenset(
     {
-        "blockquote", "center", "details", "div", "dl", "figure", "h1", "h2", "h3",
-        "h4", "h5", "h6", "hr", "ol", "p", "pre", "table", "ul",
+        "address", "article", "aside", "base", "basefont", "blockquote", "body",
+        "caption", "center", "col", "colgroup", "dd", "details", "dialog", "dir", "div",
+        "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame",
+        "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html",
+        "iframe", "legend", "li", "link", "main", "menu", "menuitem", "nav", "noframes",
+        "ol", "optgroup", "option", "p", "param", "search", "section", "summary",
+        "table", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul",
     }
 )
 
 
-def _html_block_tag(line: str) -> str | None:
-    match = _HTML_BLOCK_RE.match(line)
-    return match.group(1).lower() if match else None
+def _html_block_start(line: str) -> tuple[int, re.Pattern[str] | None] | None:
+    """CommonMark HTML block start as (type, end marker), or None.
+
+    Type 7 (a line holding one complete tag) only counts for tags the
+    sanitizer knows, so unknown tags such as <Tab> stay text.
+    """
+    s = line.lstrip(" ")
+    if len(line) - len(s) > 3 or not s.startswith("<"):
+        return None
+    for kind, (start, end) in enumerate(_HTML_RAW_BLOCKS, 1):
+        if start.match(s):
+            return kind, end
+    match = _HTML_BLOCK_START_RE.match(s)
+    if match and match.group(1).lower() in _HTML_BLOCK_TAGS:
+        return 6, None
+    match = _HTML_TAG_RE.match(s)
+    if match and not s[match.end() :].strip():
+        name = _HTML_TAG_NAME_RE.match(s).group(1).lower()
+        if name in _ALLOWED_TAGS or name in _DROP_CONTENT_TAGS:
+            return 7, None
+    return None
+
+
+def _consume_html_block(
+    lines: list[str], i: int, end: re.Pattern[str] | None
+) -> tuple[str, int]:
+    block: list[str] = []
+    if end is None:
+        while i < len(lines) and lines[i].strip():
+            block.append(lines[i])
+            i += 1
+        return "\n".join(block), i
+    while i < len(lines):
+        block.append(lines[i])
+        i += 1
+        if end.search(block[-1]):
+            break
+    return "\n".join(block), i
 
 
 def _split_table_row(line: str) -> list[str]:
@@ -562,8 +663,10 @@ def _starts_block(lines: list[str], i: int) -> bool:
         or re.match(r"^\s*>", line)
         or _UL_RE.match(line)
         or _OL_RE.match(line)
-        or _html_block_tag(line) in _HTML_BLOCK_TAGS
     ):
+        return True
+    html_start = _html_block_start(line)
+    if html_start and html_start[0] != 7:
         return True
     return "|" in line and i + 1 < len(lines) and bool(_TABLE_SEP_RE.match(lines[i + 1]))
 
@@ -574,6 +677,7 @@ def render_markdown(text: str, token: str = "", *, export: bool = False) -> str:
     n = len(lines)
     i = 0
     out: list[str] = []
+    carry: list[str] = []
 
     while i < n:
         line = lines[i]
@@ -590,14 +694,11 @@ def render_markdown(text: str, token: str = "", *, export: bool = False) -> str:
             frag, i = _consume_math_block(lines, i)
             out.append(frag)
             continue
-        if _html_block_tag(line):
-            # Raw HTML runs to the next blank line, as in CommonMark; it goes
-            # through the same allowlist sanitizer as HTML outputs.
-            block: list[str] = []
-            while i < n and lines[i].strip():
-                block.append(lines[i])
-                i += 1
-            out.append(sanitize_html("\n".join(block), asset_token=None if export else token))
+        html_start = _html_block_start(line)
+        if html_start:
+            # Raw HTML goes through the same allowlist sanitizer as HTML outputs.
+            block, i = _consume_html_block(lines, i, html_start[1])
+            out.append(sanitize_html(block, None if export else token, carry=carry))
             continue
         head_m = _HEADING_RE.match(line)
         if head_m:
@@ -637,6 +738,8 @@ def render_markdown(text: str, token: str = "", *, export: bool = False) -> str:
             i += 1
         out.append(f"<p>{_render_inline(chr(10).join(para), token, export=export)}</p>")
 
+    if carry:
+        out.append(_closing_tags(carry))
     return "\n".join(out)
 
 

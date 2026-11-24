@@ -255,6 +255,61 @@ class TestRenderHelpers(unittest.TestCase):
                 )
         self.assertIn('<section id="cell-3" class="cell cell-markdown" data-index="3"><p>visible</p>', doc)
 
+    def test_markdown_container_html_wraps_markdown_blocks(self):
+        out = render.render_markdown(
+            "<details><summary>More</summary>\n\nBody **x**\n\n</details>\n\nafter"
+        )
+        self.assertEqual(
+            out,
+            "<details><summary>More</summary>\n<p>Body <strong>x</strong></p>\n</details>\n<p>after</p>",
+        )
+        self.assertTrue(render.render_markdown("<div>\n\ntext").endswith("<p>text</p>\n</div>"))
+
+    def test_markdown_html_block_rules_follow_commonmark(self):
+        cases = {
+            '<span style="color: red">x</span> *em*': '<p><span style="color: red">x</span> <em>em</em></p>',
+            "<Tab> to complete": "<p>&lt;Tab&gt; to complete</p>",
+            "<Tab>": "<p>&lt;Tab&gt;</p>",
+            "<b and c\nmore": "<p>&lt;b and c\nmore</p>",
+            '<img src="https://x.io/a.png" width="20">': '<img src="https://x.io/a.png" width="20">',
+            "<!-- note\n\n<b>hidden</b> -->\nshown": "\n<p>shown</p>",
+            "<script>\n\nalert(1)\n</script>": "",
+            "<pre>\na\n\nb</pre>": "<pre>\na\n\nb</pre>",
+            "Intro\n<div>block</div>": "<p>Intro</p>\n<div>block</div>",
+            "Intro\n<b>x</b>": "<p>Intro\n<b>x</b></p>",
+        }
+        for md, expected in cases.items():
+            self.assertEqual(render.render_markdown(md), expected, md)
+
+    def test_markdown_inline_html_is_sanitized_and_balanced(self):
+        cases = {
+            "text <b>bold</b> text": "<p>text <b>bold</b> text</p>",
+            "<kbd>Ctrl</kbd>+<kbd>C</kbd> and H<sub>2</sub>O<br>": (
+                "<p><kbd>Ctrl</kbd>+<kbd>C</kbd> and H<sub>2</sub>O<br></p>"
+            ),
+            "a <b>open *em*": "<p>a <b>open <em>em</em></b></p>",
+            "x </b> y": "<p>x  y</p>",
+            "`<b>` stays code": "<p><code>&lt;b&gt;</code> stays code</p>",
+            '<span onclick="x()" id="a" class="tb-jump" style="position: fixed">s</span>': (
+                '<p><span id="user-content-a" class="user-content-tb-jump">s</span></p>'
+            ),
+            'go <a href="javascript:alert(1)">bad</a> <a href=https://x.io>ok</a>': (
+                '<p>go <a>bad</a> <a href="https://x.io" target="_blank" '
+                'rel="noopener noreferrer">ok</a></p>'
+            ),
+            "a <iframe src=x></iframe> b": "<p>a &lt;iframe src=x&gt;&lt;/iframe&gt; b</p>",
+            "[`c`](https://x.io)": (
+                '<p><a href="https://x.io" target="_blank" rel="noopener noreferrer">'
+                "<code>c</code></a></p>"
+            ),
+        }
+        for md, expected in cases.items():
+            self.assertEqual(render.render_markdown(md), expected, md)
+        live = render.render_markdown('see <img src="b.png"> here', token="tok")
+        self.assertIn('<img src="/asset?path=b.png&amp;token=tok">', live)
+        exported = render.render_markdown('see <img src="b.png"> here', token="tok", export=True)
+        self.assertIn('<img src="b.png">', exported)
+
     def test_live_script_carries_csp_nonce(self):
         cells = [{"cell_type": "code", "source": "x", "status": "busy"}]
         live = render.render_document(cells, title="t", token="tok", nonce="n0nce")
