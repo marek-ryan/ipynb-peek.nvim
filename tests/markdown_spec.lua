@@ -49,6 +49,15 @@ local function captures_on_row(bufnr, row)
   return found
 end
 
+local function fold_levels(bufnr)
+  vim.api.nvim_set_current_buf(bufnr)
+  local levels = {}
+  for lnum = 1, vim.api.nvim_buf_line_count(bufnr) do
+    levels[lnum] = vim.treesitter.foldexpr(lnum)
+  end
+  return levels
+end
+
 local function has_capture(bufnr, row, col, wanted)
   for _, cap in ipairs(vim.treesitter.get_captures_at_pos(bufnr, row, col)) do
     if cap.capture == wanted then
@@ -91,6 +100,37 @@ describe("markdown cells", function()
     assert.are.same({}, captures_on_row(plain, 1))
   end)
 
+  it("adds no html folds across code cells", function()
+    if not has_parser("html") then
+      pending("needs the html parser")
+      return
+    end
+    if not vim.treesitter.query.get("html", "folds") then
+      vim.treesitter.query.set("html", "folds", "(element) @fold")
+    end
+    local text = {
+      "# %% [markdown]",
+      "# <div>",
+      "#",
+      "# Intro",
+      "",
+      "# %%",
+      "def f():",
+      "    return 1",
+      "",
+      "# %% [markdown]",
+      "# <p>",
+      "# more",
+      "# </p>",
+      "# </div>",
+    }
+    local bufnr, parser = make_buffer(".ipynb", text)
+    assert.is_not_nil(parser:children().ipynb_markdown:children().ipynb_html)
+    assert.is_nil(vim.treesitter.query.get("ipynb_html", "folds"))
+    local plain = make_buffer(".py", text)
+    assert.are.same(fold_levels(plain), fold_levels(bufnr))
+  end)
+
   it("adds no markdown folds across code cells", function()
     local bufnr = make_buffer(".ipynb", {
       "# %% [markdown]",
@@ -110,9 +150,11 @@ describe("markdown cells", function()
 
   it("links markdown-specific highlight groups", function()
     vim.api.nvim_set_hl(0, "@markup.heading.1.markdown", { fg = "#ff0000" })
+    vim.api.nvim_set_hl(0, "@tag.html", { fg = "#00ff00" })
     vim.cmd("doautocmd ColorScheme")
     local hl = vim.api.nvim_get_hl(0, { name = "@markup.heading.1.ipynb_markdown" })
     assert.are.equal("@markup.heading.1.markdown", hl.link)
+    assert.are.equal("@tag.html", vim.api.nvim_get_hl(0, { name = "@tag.ipynb_html" }).link)
   end)
 
   it("raises conceallevel and keeps the user's concealcursor", function()

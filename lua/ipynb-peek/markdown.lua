@@ -7,10 +7,11 @@ local cells = require("ipynb-peek.cells")
 
 local M = {}
 
--- The cells parse with the markdown grammar under this name: they get the
--- markdown highlights and injections but not markdown's folds, whose heading
--- sections would run on across the code cells that follow.
+-- The cells parse with the markdown grammar as ipynb_markdown and their HTML
+-- blocks with the html grammar as ipynb_html: same highlights, no folds, since
+-- markdown sections and html elements would run on across the code cells.
 local LANG = "ipynb_markdown"
+local ALIASES = { ipynb_markdown = "markdown", ipynb_html = "html" }
 
 local opts = { conceal_prefix = true }
 local initialized = false
@@ -27,10 +28,15 @@ local function register_language()
   if registered then
     return
   end
-  local path = vim.api.nvim_get_runtime_file("parser/markdown.*", false)[1]
-  if path then
-    local ok, added = pcall(vim.treesitter.language.add, LANG, { path = path, symbol_name = "markdown" })
-    registered = ok and added == true
+  for alias, lang in pairs(ALIASES) do
+    local path = vim.api.nvim_get_runtime_file("parser/" .. lang .. ".*", false)[1]
+    local ok, added = false, false
+    if path then
+      ok, added = pcall(vim.treesitter.language.add, alias, { path = path, symbol_name = lang })
+    end
+    if alias == LANG then
+      registered = ok and added == true
+    end
   end
 end
 
@@ -120,9 +126,11 @@ local function set_highlights()
     default = true,
   })
   for name in pairs(vim.api.nvim_get_hl(0, {})) do
-    local base = name:match("^(@.+)%.markdown$")
-    if base then
-      vim.api.nvim_set_hl(0, base .. "." .. LANG, { link = name, default = true })
+    for alias, lang in pairs(ALIASES) do
+      local base = name:match("^(@.+)%." .. lang .. "$")
+      if base then
+        vim.api.nvim_set_hl(0, base .. "." .. alias, { link = name, default = true })
+      end
     end
   end
 end

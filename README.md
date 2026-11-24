@@ -113,28 +113,31 @@ concealed (`conceallevel=2` for `.ipynb` windows). The prefix shows again on the
 cursor line as far as `concealcursor` allows (the default `""` shows it in every
 mode). Code-cell comments are untouched, and the buffer text and the saved
 notebook do not change. Needs the `python`, `markdown` and `markdown_inline`
-treesitter parsers and treesitter highlighting on the buffer. Call `setup()` at
-startup, before the first Python buffer is highlighted; turning it off again
-takes a restart.
+treesitter parsers (`html` for HTML blocks) and treesitter highlighting on the
+buffer. Call `setup()` at startup, before the first Python buffer is
+highlighted; turning it off again takes a restart.
 
-- The cells use the markdown grammar under the name `ipynb_markdown`, which
-  inherits the markdown highlights and injections but has no folds query, so
-  treesitter folds (`vim.treesitter.foldexpr()`) stay those of the Python code.
-  Highlight groups such as `@markup.heading.1.ipynb_markdown` link to the
-  colorscheme's `.markdown` variants.
+- The cells use the markdown grammar under the name `ipynb_markdown` and their
+  HTML blocks the html grammar as `ipynb_html`. Both inherit the highlights and
+  injections of their grammar but have no folds query, so treesitter folds
+  (`vim.treesitter.foldexpr()`) stay those of the Python code; only fenced code
+  blocks fold like their language, inside the cell. Highlight groups such as
+  `@markup.heading.1.ipynb_markdown` link to the colorscheme's `.markdown` and
+  `.html` variants.
 - All markdown cells form one combined document. A construct left open in one
   cell (a ``` fence without its closing fence, `<!--` without `-->`, `<pre>`,
   `<script>` or `<style>` blocks, indented code) carries on into the later
   markdown cells until it closes, and briefly does so while typing a fence.
-  Code cells keep their own highlighting.
+  Code cells keep their own highlighting with most colorschemes; one that colors
+  `@markup.raw.block` itself also tints the code cells such a construct spans.
 - The combined injection makes treesitter rescan the whole tree for injections
   on each parse of every Python buffer, plain `.py` files included: about 2 ms
   per 1000 lines per edit.
 
 [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim)
-renders the cells with a handler for `ipynb_markdown` and `python` in its
-`file_types`; the `ignore` hook keeps it off plain `.py` files (`nested` must
-stay at its default `true`):
+renders the cells with handlers for `ipynb_markdown` and `ipynb_html` and
+`python` in its `file_types`; the `ignore` hook keeps it off plain `.py` files
+(`nested` must stay at its default `true`):
 
 ```lua
 require("render-markdown").setup({
@@ -147,6 +150,11 @@ require("render-markdown").setup({
     ipynb_markdown = {
       parse = function(ctx)
         return require("render-markdown.handler.markdown").parse(ctx)
+      end,
+    },
+    ipynb_html = {
+      parse = function(ctx)
+        return require("render-markdown.handler.html").parse(ctx)
       end,
     },
   },
