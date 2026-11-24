@@ -34,6 +34,8 @@ M.config = {
   browser = "default",
   --- Executable for browser = "app" (nil picks the first installed one).
   app_browser = nil,
+  --- With browser = false, also copy the URL to the local clipboard over OSC 52.
+  copy_url = false,
   --- Fixed preview port (nil = random). Forward it over SSH with
   --- `ssh -L PORT:127.0.0.1:PORT host` and open the notified URL locally.
   port = nil,

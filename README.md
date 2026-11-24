@@ -47,6 +47,7 @@ require("ipynb-peek").setup({
   inline_status = true,      -- sign-column icons (● ✓ ✗ ~) + virtual text ("[2] 0.4s  ⚠ stale (← #1: lr)")
   browser = "default",       -- "default" (vim.ui.open), "app" (own window), { "surf" } or { "chromium", "--app={url}" } (custom command), or false (headless/SSH)
   app_browser = nil,         -- executable for browser = "app"; nil picks brave, chromium or google-chrome
+  copy_url = false,          -- with browser = false, also copy the URL over OSC 52 (works through SSH)
   port = nil,                -- fixed preview port; nil picks a random free one
   text_objects = {},         -- false to disable; defaults: ic/ac, ]c/[c, ]e/[e, ]s/[s
   keymaps = {
@@ -92,7 +93,7 @@ Set a fixed `port` and `browser = false`, then forward that port from your local
 ssh -L 8899:127.0.0.1:8899 host
 ```
 
-`:IpynbPeekOpen` notifies `http://127.0.0.1:8899/?token=...`; open it in the local browser. Use the same port on both ends: the server only accepts `127.0.0.1:PORT` and `localhost:PORT` as the `Host`, and every request still needs the token. A taken port fails the open with a clear error instead of falling back to a random one.
+`:IpynbPeekOpen` notifies `http://127.0.0.1:8899/?token=...`; open it in the local browser. With `copy_url = true` the URL also lands in the local clipboard over OSC 52, if the terminal allows it. Use the same port on both ends: the server only accepts `127.0.0.1:PORT` and `localhost:PORT` as the `Host`, and every request still needs the token. A taken port fails the open with a clear error instead of falling back to a random one.
 
 ## Commands & Motions
 
