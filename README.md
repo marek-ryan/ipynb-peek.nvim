@@ -71,23 +71,28 @@ require("ipynb-peek").setup({
 
 ### Preview window
 
-`browser = "app"` opens the preview as its own window (no tabs or URL bar) in the first installed Chromium-family browser, on a dedicated profile under `stdpath("state")/ipynb-peek/browser`, so it never joins your everyday browser session. `:IpynbPeekOpen` on a running preview brings the window back if you closed it and leaves an open one alone; `:IpynbPeekClose` and quitting Neovim close it.
+`browser = "app"` opens the preview as its own window (no tabs or URL bar) in the first installed Chromium-family browser, on a dedicated profile under `stdpath("state")/ipynb-peek/browser`, so it never joins your everyday browser session. `:IpynbPeekOpen` on a running preview brings the window back if you closed it and leaves an open one alone; `:IpynbPeekClose` and quitting Neovim close it. If the browser exits with an error, the notification carries the preview URL.
 
 On Wayland the window class is `<browser>-127.0.0.1__-ipynb-peek` (e.g. `brave-127.0.0.1__-ipynb-peek`), stable across ports, so a compositor rule can place it. Hyprland:
 
 ```
 windowrule {
   name = ipynb-peek preview
-  workspace = 6 silent
-  match:class = ^(brave|chromium|chrome)-127\.0\.0\.1__-ipynb-peek$
+  float = on
+  no_initial_focus = on
+  size = (monitor_w*0.4) (monitor_h*0.9)
+  move = (monitor_w*0.59) (monitor_h*0.05)
+  match:class = ^.+-127\.0\.0\.1__-ipynb-peek$
 }
 ```
 
-The window belongs to whichever Neovim started that profile first; a second Neovim's preview opens inside it and closes with it.
+The browser belongs to whichever Neovim started that profile first. A second Neovim's preview opens as a window of that browser and closes with it; while that browser runs, `:IpynbPeekOpen` in the second Neovim does not open another window, so after closing it there, run `:IpynbPeekClose` before reopening.
+
+The launch URL, token included, stays in the browser's command line (`/proc/PID/cmdline`) while the window is open, readable by other local users unless `/proc` is mounted with `hidepid`. The token grants the preview, images under the git root and kernel interrupt/stdin, so avoid `"app"` on shared hosts.
 
 ### Remote (SSH)
 
-Set a fixed `port` and `browser = false`, then forward that port from your local machine:
+Set a fixed `port` and `browser = false` (e.g. `browser = not vim.env.SSH_TTY and "app"`, which gives `false` over SSH), then forward that port from your local machine:
 
 ```sh
 ssh -L 8899:127.0.0.1:8899 host
