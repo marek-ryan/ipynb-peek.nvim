@@ -11,7 +11,7 @@ function M.command(url, preference)
   end
   local cmd, substituted = {}, false
   for _, arg in ipairs(preference) do
-    local replaced, n = arg:gsub("{url}", function()
+    local replaced, n = tostring(arg):gsub("{url}", function()
       return url
     end)
     cmd[#cmd + 1] = replaced
@@ -23,10 +23,19 @@ function M.command(url, preference)
   return cmd
 end
 
-M.app_browsers = { "brave", "chromium", "google-chrome-stable", "google-chrome" }
+M.app_browsers = {
+  "brave",
+  "brave-browser",
+  "chromium",
+  "chromium-browser",
+  "google-chrome-stable",
+  "google-chrome",
+}
 M.app_profile = "ipynb-peek"
 
-local app_job = nil
+-- handoff_url: launched into a browser another Neovim owns; fallback_url: handed
+-- to vim.ui.open. Neither can be tracked, so reopening the same URL is skipped.
+local app_job, handoff_url, fallback_url = nil, nil, nil
 
 --- Returns `configured` when it is executable, else the first installed
 --- Chromium-family browser from `M.app_browsers`, or nil.
@@ -61,45 +70,97 @@ function M.app_running()
   return app_job ~= nil and vim.fn.jobwait({ app_job }, 0)[1] == -1
 end
 
+--- True when a live browser process on this host holds the profile in
+--- `data_dir` (Chromium's SingletonLock is a symlink to "<hostname>-<pid>"). A
+--- launch then only hands the URL to that process and exits.
+function M.profile_in_use(data_dir)
+  local target = vim.uv.fs_readlink(data_dir .. "/SingletonLock")
+  local pid = target and target:match("^" .. vim.pesc(vim.uv.os_gethostname()) .. "%-(%d+)$")
+  return pid ~= nil and vim.uv.kill(tonumber(pid), 0) == 0
+end
+
+local function notify(msg, level)
+  vim.notify("[ipynb-peek] " .. msg, level)
+end
+
 local function open_app(url, app_browser)
+  local data_dir = vim.fn.stdpath("state") .. "/ipynb-peek/browser"
   if M.app_running() then
-    vim.notify("[ipynb-peek] preview window already open", vim.log.levels.INFO)
+    notify("preview window already open", vim.log.levels.INFO)
+    return
+  end
+  if handoff_url == url and M.profile_in_use(data_dir) then
+    notify(
+      "preview window is open in another Neovim's browser; :IpynbPeekClose first for a new one",
+      vim.log.levels.INFO
+    )
+    return
+  end
+  if fallback_url == url then
+    notify(
+      "preview already opened in the default browser; :IpynbPeekClose first to open it again",
+      vim.log.levels.INFO
+    )
     return
   end
   local exe = M.find_app_browser(app_browser)
   if not exe then
-    vim.notify(
-      '[ipynb-peek] browser = "app" needs one of: '
-        .. table.concat(app_browser and { app_browser } or M.app_browsers, ", ")
-        .. "; opening the default browser instead",
+    local configured = type(app_browser) == "string" and app_browser ~= ""
+    notify(
+      (configured and ("app_browser " .. app_browser .. " is not executable") or (
+        'browser = "app" needs one of: ' .. table.concat(M.app_browsers, ", ")
+      )) .. "; opening the default browser instead",
       vim.log.levels.WARN
     )
+    fallback_url = url
     vim.ui.open(url)
     return
   end
-  local data_dir = vim.fn.stdpath("state") .. "/ipynb-peek/browser"
   vim.fn.mkdir(data_dir, "p")
-  local job
+  local handoff = M.profile_in_use(data_dir)
+  local job, last_error
   -- Not detached: the window closes with :IpynbPeekClose and with Neovim.
   job = vim.fn.jobstart(M.app_command(url, exe, data_dir), {
-    on_exit = function()
-      if app_job == job then
-        app_job = nil
+    on_stderr = function(_, data)
+      for _, line in ipairs(data) do
+        if line:find("%S") then
+          last_error = vim.trim(line):sub(1, 200)
+        end
+      end
+    end,
+    on_exit = function(_, code)
+      if app_job ~= job then
+        return
+      end
+      app_job = nil
+      if code ~= 0 then
+        notify(
+          ("%s exited (code %d)%s; preview at %s"):format(
+            exe,
+            code,
+            last_error and (": " .. last_error) or "",
+            url
+          ),
+          vim.log.levels.ERROR
+        )
       end
     end,
   })
   if job <= 0 then
-    vim.notify("[ipynb-peek] failed to start " .. exe, vim.log.levels.ERROR)
+    notify("failed to start " .. exe .. "; preview at " .. url, vim.log.levels.ERROR)
     return
   end
   app_job = job
+  handoff_url = handoff and url or nil
 end
 
 --- Closes the app window opened by `browser = "app"`, if it is still running.
 function M.close()
+  handoff_url, fallback_url = nil, nil
   if app_job then
-    pcall(vim.fn.jobstop, app_job)
+    local job = app_job
     app_job = nil
+    pcall(vim.fn.jobstop, job)
   end
 end
 

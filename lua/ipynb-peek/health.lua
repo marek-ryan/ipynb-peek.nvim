@@ -104,6 +104,10 @@ local function check_browser(cfg)
     local exe = require("ipynb-peek.browser").find_app_browser(cfg.app_browser)
     if exe then
       health.ok('browser = "app" (own preview window via ' .. exe .. ")")
+    elseif type(cfg.app_browser) == "string" and cfg.app_browser ~= "" then
+      health.error("app_browser not executable: " .. cfg.app_browser, {
+        "Fix the path, or unset app_browser to pick brave, chromium or google-chrome",
+      })
     else
       health.error('browser = "app" but no Chromium-family browser found', {
         "Install brave, chromium or google-chrome, or set app_browser",

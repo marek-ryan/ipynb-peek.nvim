@@ -25,6 +25,10 @@ describe("browser.command", function()
     )
   end)
 
+  it("passes non-string arguments through as strings", function()
+    assert.are.same({ "surf", "-z", "1.5", "http://h/" }, browser.command("http://h/", { "surf", "-z", 1.5 }))
+  end)
+
   it("returns nil for default or false preference", function()
     assert.is_nil(browser.command("http://127.0.0.1:1/", "default"))
     assert.is_nil(browser.command("http://127.0.0.1:1/", false))
@@ -98,14 +102,22 @@ end)
 describe("browser app window", function()
   local url = "http://127.0.0.1:8899/?token=tok"
   local orig = {}
-  local spawned, stopped, running
+  local spawned, job_opts, stopped, running, notified, in_use
+
+  -- Simulates the launcher process exiting with `code`.
+  local function exit_job(id, code)
+    running[id] = false
+    job_opts[id].on_exit(id, code, "exit")
+  end
 
   before_each(function()
-    spawned, stopped, running = {}, {}, {}
+    spawned, job_opts, stopped, running, notified, in_use = {}, {}, {}, {}, {}, false
     orig.jobstart, orig.jobwait, orig.jobstop = vim.fn.jobstart, vim.fn.jobwait, vim.fn.jobstop
     orig.executable, orig.notify, orig.open = vim.fn.executable, vim.notify, vim.ui.open
-    vim.fn.jobstart = function(cmd)
+    orig.profile_in_use = browser.profile_in_use
+    vim.fn.jobstart = function(cmd, opts)
       table.insert(spawned, cmd)
+      job_opts[#spawned] = opts
       running[#spawned] = true
       return #spawned
     end
@@ -114,16 +126,31 @@ describe("browser app window", function()
     end
     vim.fn.jobstop = function(id)
       table.insert(stopped, id)
-      running[id] = false
+      exit_job(id, 143)
     end
-    vim.notify = function() end
+    vim.fn.executable = function(exe)
+      return exe == "brave" and 1 or 0
+    end
+    vim.notify = function(msg, level)
+      table.insert(notified, { msg = msg, level = level })
+    end
+    browser.profile_in_use = function()
+      return in_use
+    end
   end)
 
   after_each(function()
     browser.close()
     vim.fn.jobstart, vim.fn.jobwait, vim.fn.jobstop = orig.jobstart, orig.jobwait, orig.jobstop
     vim.fn.executable, vim.notify, vim.ui.open = orig.executable, orig.notify, orig.open
+    browser.profile_in_use = orig.profile_in_use
   end)
+
+  local function errors()
+    return vim.tbl_filter(function(n)
+      return n.level == vim.log.levels.ERROR
+    end, notified)
+  end
 
   it("builds an --app command on a dedicated profile", function()
     assert.are.same({
@@ -147,9 +174,6 @@ describe("browser app window", function()
   end)
 
   it("spawns one window, reuses it while open and closes it", function()
-    vim.fn.executable = function(exe)
-      return exe == "brave" and 1 or 0
-    end
     browser.open(url, "app")
     assert.are.equal(1, #spawned)
     assert.are.equal("brave", spawned[1][1])
@@ -169,16 +193,98 @@ describe("browser app window", function()
     assert.are.equal(2, #spawned)
   end)
 
-  it("falls back to vim.ui.open when no app browser is installed", function()
+  it("reports a browser that exits with an error, with the URL", function()
+    browser.open(url, "app")
+    job_opts[1].on_stderr(1, { "[1:2:ERROR:ozone_platform_x11.cc(250)] Missing X server or $DISPLAY", "" })
+    exit_job(1, 1)
+    local errs = errors()
+    assert.are.equal(1, #errs)
+    assert.is_truthy(errs[1].msg:find("brave exited (code 1)", 1, true))
+    assert.is_truthy(errs[1].msg:find("Missing X server", 1, true))
+    assert.is_truthy(errs[1].msg:find("preview at " .. url, 1, true))
+    assert.is_false(browser.app_running())
+  end)
+
+  it("stays quiet when the window is closed or stopped", function()
+    browser.open(url, "app")
+    exit_job(1, 0)
+    browser.open(url, "app")
+    browser.close()
+    assert.are.same({ 2 }, stopped)
+    assert.are.equal(0, #errors())
+  end)
+
+  it("does not relaunch into a browser another Neovim owns", function()
+    in_use = true
+    browser.open(url, "app")
+    exit_job(1, 0)
+    browser.open(url, "app")
+    assert.are.equal(1, #spawned)
+    assert.is_truthy(notified[#notified].msg:find("another Neovim's browser", 1, true))
+
+    in_use = false
+    browser.open(url, "app")
+    assert.are.equal(2, #spawned)
+  end)
+
+  it("falls back to vim.ui.open once when no app browser is installed", function()
     vim.fn.executable = function()
       return 0
     end
-    local opened
+    local opened = {}
     vim.ui.open = function(u)
-      opened = u
+      table.insert(opened, u)
     end
     browser.open(url, "app")
+    browser.open(url, "app")
     assert.are.equal(0, #spawned)
-    assert.are.equal(url, opened)
+    assert.are.same({ url }, opened)
+    local warns = vim.tbl_filter(function(n)
+      return n.level == vim.log.levels.WARN
+    end, notified)
+    assert.are.equal(1, #warns)
+    assert.is_truthy(warns[1].msg:find("needs one of: brave", 1, true))
+
+    browser.close()
+    browser.open(url, "app", { app_browser = "/opt/missing/chrome" })
+    assert.are.equal(2, #opened)
+    assert.is_truthy(notified[#notified].msg:find("app_browser /opt/missing/chrome is not executable", 1, true))
+  end)
+end)
+
+describe("browser.profile_in_use", function()
+  local dir
+
+  before_each(function()
+    dir = vim.fn.tempname()
+    vim.fn.mkdir(dir, "p")
+  end)
+
+  after_each(function()
+    vim.fn.delete(dir, "rf")
+  end)
+
+  local function lock(target)
+    assert(vim.uv.fs_symlink(target, dir .. "/SingletonLock"))
+  end
+
+  it("is false without a lock", function()
+    assert.is_false(browser.profile_in_use(dir))
+  end)
+
+  it("is true while the locking process on this host is alive", function()
+    lock(vim.uv.os_gethostname() .. "-" .. vim.fn.getpid())
+    assert.is_true(browser.profile_in_use(dir))
+  end)
+
+  it("ignores stale and foreign-host locks", function()
+    local job = vim.fn.jobstart({ "true" })
+    local dead = vim.fn.jobpid(job)
+    vim.fn.jobwait({ job }, 2000)
+    lock(vim.uv.os_gethostname() .. "-" .. dead)
+    assert.is_false(browser.profile_in_use(dir))
+    vim.fn.delete(dir .. "/SingletonLock")
+    lock("some-other-host-" .. vim.fn.getpid())
+    assert.is_false(browser.profile_in_use(dir))
   end)
 end)
