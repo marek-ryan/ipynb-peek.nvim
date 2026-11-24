@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import argparse
+import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -1219,8 +1221,8 @@ def make_handler(session: NotebookSession):
     return Handler
 
 
-def start_http_server(session: NotebookSession) -> ThreadingHTTPServer:
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(session))
+def start_http_server(session: NotebookSession, port: int = 0) -> ThreadingHTTPServer:
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(session))
     httpd.daemon_threads = True
     session.port = httpd.server_address[1]
     thread = threading.Thread(target=httpd.serve_forever, name="ipynb-http", daemon=True)
@@ -1228,9 +1230,23 @@ def start_http_server(session: NotebookSession) -> ThreadingHTTPServer:
     return httpd
 
 
-def main() -> int:
+def bind_error(port: int, exc: OSError) -> str:
+    if exc.errno == errno.EADDRINUSE:
+        return f"port {port} is already in use; pick another or set port = nil for a random one"
+    return f"cannot listen on 127.0.0.1:{port}: {exc.strerror or exc}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="ipynb-peek preview and kernel server")
+    parser.add_argument("--port", type=int, default=0, help="fixed port (default: random)")
+    args = parser.parse_args(argv)
+
     session = NotebookSession()
-    httpd = start_http_server(session)
+    try:
+        httpd = start_http_server(session, args.port)
+    except OSError as exc:
+        session.emit({"type": "fatal", "error": bind_error(args.port, exc)})
+        return 2
 
     def _handle_sig(_signum: int, _frame: Any) -> None:
         # Never acquire locks inside a signal handler; unwind to finally:.

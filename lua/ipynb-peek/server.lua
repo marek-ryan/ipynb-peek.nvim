@@ -25,6 +25,20 @@ function M.find_python(configured)
   return nil
 end
 
+--- Pure helper: builds the server command line. `port` is nil/0 for a random
+--- port or an integer in 1..65535; returns nil plus an error for anything else.
+function M.command(python, script, port)
+  local cmd = { python, "-u", script }
+  if port == nil or port == 0 then
+    return cmd
+  end
+  if type(port) ~= "number" or port ~= math.floor(port) or port < 1 or port > 65535 then
+    return nil, "invalid port " .. vim.inspect(port) .. " (expected 1-65535 or nil)"
+  end
+  vim.list_extend(cmd, { "--port", tostring(port) })
+  return cmd
+end
+
 local function handle_line(line, opts)
   if line == "" then
     return
@@ -44,6 +58,8 @@ local function handle_line(line, opts)
     if M.ready and opts.on_ready then
       vim.schedule(opts.on_ready)
     end
+  elseif msg.type == "fatal" then
+    M.error = msg.error
   elseif msg.type == "response" then
     local callback = pending[msg.id]
     pending[msg.id] = nil
@@ -62,6 +78,7 @@ end
 --- Starts the Python preview/kernel server (`python/server.py`).
 --- opts.server_script: absolute path to `python/server.py`
 --- opts.python: optional Python executable path/name
+--- opts.port: optional fixed port (random when nil)
 --- opts.on_ready(), opts.on_event(event), opts.on_exit()
 function M.start(opts)
   opts = opts or {}
@@ -75,6 +92,12 @@ function M.start(opts)
     return false
   end
 
+  local cmd, cmd_error = M.command(python, opts.server_script, opts.port)
+  if not cmd then
+    M.error = cmd_error
+    return false
+  end
+
   M.port = nil
   M.url = nil
   M.ready = false
@@ -84,7 +107,7 @@ function M.start(opts)
 
   local stdout_partial = ""
   local started_job_id
-  started_job_id = vim.fn.jobstart({ python, "-u", opts.server_script }, {
+  started_job_id = vim.fn.jobstart(cmd, {
     stdout_buffered = false,
     on_stdout = function(_, data)
       if job_id ~= started_job_id then
@@ -120,7 +143,8 @@ function M.start(opts)
       M.port = nil
       M.token = nil
       if not stopping then
-        M.error = "preview server exited unexpectedly (exit " .. exit_code .. ")"
+        M.error = (not was_ready and M.error)
+          or ("preview server exited unexpectedly (exit " .. exit_code .. ")")
         if was_ready then
           vim.schedule(function()
             vim.notify("[ipynb-peek] " .. M.error, vim.log.levels.ERROR)

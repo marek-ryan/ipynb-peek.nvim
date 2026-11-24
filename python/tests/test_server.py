@@ -7,6 +7,7 @@ import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -369,17 +370,52 @@ class TestHTTPAndSecurity(unittest.TestCase):
 
 
 class TestStdioProtocol(unittest.TestCase):
-    def _spawn(self):
+    def _spawn(self, *args: str):
         server_py = os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server.py"
         )
         return subprocess.Popen(
-            [sys.executable, "-u", server_py],
+            [sys.executable, "-u", server_py, *args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
+
+    @staticmethod
+    def _free_port() -> int:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def test_fixed_port_binds_and_keeps_host_check(self):
+        port = self._free_port()
+        proc = self._spawn("--port", str(port))
+        try:
+            assert proc.stdout
+            ready = json.loads(proc.stdout.readline())
+            self.assertEqual(ready["type"], "ready")
+            self.assertEqual(ready["port"], port)
+            self.assertTrue(ready["url"].startswith(f"http://127.0.0.1:{port}/?token="))
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", f"/?token={ready['token']}", headers={"Host": f"evil:{port}"})
+            self.assertEqual(conn.getresponse().status, 403)
+            conn.close()
+        finally:
+            proc.terminate()
+            proc.communicate(timeout=10)
+
+    def test_fixed_port_in_use_reports_fatal_and_exits(self):
+        with socket.socket() as holder:
+            holder.bind(("127.0.0.1", 0))
+            holder.listen()
+            port = holder.getsockname()[1]
+            proc = self._spawn("--port", str(port))
+            out, _ = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 2)
+        msg = json.loads(out.splitlines()[0])
+        self.assertEqual(msg["type"], "fatal")
+        self.assertIn(f"port {port} is already in use", msg["error"])
 
     def test_stdio_ready_sync_dag_query_and_clean_eof_exit(self):
         proc = self._spawn()
