@@ -484,9 +484,9 @@ class NotebookSession:
                 payload["ratio"] = ratio
                 if msg.get("follow") is True:
                     payload["follow"] = True
-                if msg.get("from") == "preview":
+                if msg.get("from") in ("preview", "click"):
                     # the editor followed the page: the page marks the line, but stays put
-                    echo = {**payload, "from": "preview"}
+                    echo = {**payload, "from": msg["from"]}
             with self.lock:
                 self.active_index = idx
                 self.cursor = payload

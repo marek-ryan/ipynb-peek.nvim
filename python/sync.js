@@ -13,8 +13,9 @@
   const token = new URLSearchParams(location.search).get("token") || "";
   let cur, cell, pos = 0, last = 0, raf = 0, own = -1, held = 0, synced = false;
   // follow: the editor takes reader positions; rho: the editor cursor's height in its
-  // window, kept through a scroll so the probe does not drift with the echoes
-  let follow = false, rho = .5, input = 0, shifted = 0, sent = "", busy = false, again = false, timer = 0, sentAt = 0;
+  // window, kept through a scroll so the probe does not drift with the echoes; tap: the
+  // height of a click nvim has not taken yet
+  let follow = false, rho = .5, tap = null, input = 0, shifted = 0, sent = "", busy = false, again = false, timer = 0, sentAt = 0;
 
   // a code line's highlight spans the code box, an empty line included
   document.head.append(Object.assign(document.createElement("style"), {
@@ -109,13 +110,16 @@
   };
 
   // Called by the page's cursor handler instead of its own scroll. A move the
-  // reader asked for (from: "preview") is marked but never scrolled to.
+  // reader asked for (from: "preview" or "click") is marked but never scrolled to.
   self.Y = d => {
     if (!d) return;
     follow = !!d.follow;
     if (d.ratio == null) return drop(d);
     const first = !cur;
-    if (first || !d.from) { rho = d.ratio; sent = ""; }
+    if (first || !d.from) { rho = d.ratio; sent = ""; tap = null; }
+    // nvim took the click: probe from the clicked height, and since scrolloff may have
+    // put the cursor elsewhere in its window, keep re-renders from pinning the page to it
+    else if (d.from == "click" && tap != null) { rho = tap; tap = null; sent = ""; stop(); synced = false; }
     cur = d;
     if (!locate() || (d.from && !first) || performance.now() < held) return;
     first || document.hidden || still.matches ? jump() : glide();
@@ -197,15 +201,14 @@
   }, { passive: true });
 
   // A click on a code line or markdown block puts the cursor there, at the height
-  // it was clicked, and the next scroll probes from that height. Links, buttons,
-  // outputs and selections keep the cursor; a double click moves it once.
+  // it was clicked, and once nvim confirms it the next scroll probes from that height.
+  // Links, buttons, outputs and selections keep the cursor; a double click moves it once.
   nb.addEventListener("click", e => {
     if (!follow || e.button || e.detail > 1 || !getSelection().isCollapsed) return;
     if (e.target.closest("a,button,input,select,textarea,summary,label,.cell-outputs")) return;
     const hit = at(e.clientY), top = head();
     if (!hit || !hit.c.contains(e.target)) return;
-    rho = Math.min(1, Math.max(0, (e.clientY - top) / (innerHeight - top)));
-    sent = "";
-    post(ask("click", hit, rho)).catch(() => {});
+    tap = Math.min(1, Math.max(0, (e.clientY - top) / (innerHeight - top)));
+    post(ask("click", hit, tap)).catch(() => {});
   });
 })();

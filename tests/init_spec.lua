@@ -290,6 +290,40 @@ describe("M.open / M.close regressions", function()
     assert.is_true(requests[4].fields.follow)
   end)
 
+  it("confirms every click the cursor takes, and none it refuses", function()
+    local lines = { "# %%" }
+    for k = 1, 60 do
+      lines[#lines + 1] = "v" .. k .. " = " .. k
+    end
+    make_buffer(lines, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    requests = {}
+
+    last_start_opts.on_event({ type = "preview_line", source = "click", index = 0, line = 30, ratio = 0.5 })
+    assert.are.equal(31, vim.api.nvim_win_get_cursor(0)[1])
+    assert.are.equal(1, #requests)
+    assert.are.same({ 0, 30, "click" }, { requests[1].fields.index, requests[1].fields.line, requests[1].fields.from })
+
+    -- a click on the line already under the cursor, at its height, still answers the page
+    last_start_opts.on_event({ type = "preview_line", source = "click", index = 0, line = 30, ratio = 0.5 })
+    assert.are.equal(2, #requests)
+    assert.are.equal("click", requests[2].fields.from)
+    -- a scroll to the same place does not
+    last_start_opts.on_event({ type = "preview_line", source = "scroll", index = 0, line = 30, ratio = 0.5 })
+    assert.are.equal(2, #requests)
+
+    -- outside normal mode the click is refused and nothing goes back
+    local get_mode = vim.api.nvim_get_mode
+    vim.api.nvim_get_mode = function()
+      return { mode = "i", blocking = false }
+    end
+    last_start_opts.on_event({ type = "preview_line", source = "click", index = 0, line = 5, ratio = 0.5 })
+    vim.api.nvim_get_mode = get_mode
+    assert.are.equal(31, vim.api.nvim_win_get_cursor(0)[1])
+    assert.are.equal(2, #requests)
+  end)
+
   it("tells the page about a new sync mode from another window", function()
     local bufnr = make_buffer({ "# %%", "a = 1", "b = 2" }, vim.fn.tempname() .. ".ipynb")
     M.open()

@@ -759,10 +759,11 @@ local function cursor_fields(bufnr, win)
 end
 
 --- `from = "preview"` marks a move the preview asked for: the page marks the line
---- but does not scroll back at the reader.
+--- but does not scroll back at the reader. `from = "click"` confirms a click and goes
+--- out even when the cursor was already there.
 local function send_cursor(bufnr, win, from)
   local fields, position = cursor_fields(bufnr, win)
-  if not fields or position == last_cursor then
+  if not fields or (position == last_cursor and from ~= "click") then
     return
   end
   last_cursor = position
@@ -789,10 +790,11 @@ local function follow_preview(bufnr, decoded)
   if not win or not cells.place_line(win, bufnr, decoded.index, decoded.line, decoded.tail, decoded.ratio) then
     return
   end
-  if decoded.source == "click" and vim.api.nvim_get_current_win() ~= win then
+  local click = decoded.source == "click"
+  if click and vim.api.nvim_get_current_win() ~= win then
     vim.api.nvim_set_current_win(win)
   end
-  send_cursor(bufnr, win, "preview")
+  send_cursor(bufnr, win, click and "click" or "preview")
 end
 
 local function handle_event(bufnr, decoded)

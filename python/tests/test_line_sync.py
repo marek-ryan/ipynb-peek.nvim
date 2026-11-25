@@ -197,6 +197,9 @@ class CursorCommandTests(unittest.TestCase):
         self.assertEqual(self.last_cursor(), {**msg})
         self.assertNotIn("from", self.session.cursor)
         self.assertTrue(self.session.cursor["follow"])
+        self.session.cmd_cursor({**msg, "from": "click"})
+        self.assertEqual(self.last_cursor(), {**msg, "from": "click"})
+        self.assertNotIn("from", self.session.cursor)
         self.session.cmd_cursor({"index": 1, "line": 2, "ratio": 0.5, "follow": 1, "from": "x"})
         self.assertEqual(self.last_cursor(), {"index": 1, "line": 2, "lines": 2, "ratio": 0.5})
 
