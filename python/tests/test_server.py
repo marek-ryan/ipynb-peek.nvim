@@ -60,8 +60,12 @@ class TestHTTPAndSecurity(unittest.TestCase):
         nonce = re.search(rb'<script nonce="([^"]+)">', body).group(1).decode()
         csp = headers.get("Content-Security-Policy", "")
         self.assertIn(f"script-src 'nonce-{nonce}'", csp)
-        for directive in ("object-src 'none'", "base-uri 'none'", "frame-src 'none'"):
+        for directive in ("object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'"):
             self.assertIn(directive, csp)
+        frame_src = re.search(r"frame-src ([^;]+)", csp).group(1).split()
+        self.assertIn("http://127.0.0.1:*", frame_src)
+        self.assertIn("http://localhost:*", frame_src)
+        self.assertFalse([s for s in frame_src if "*" in s.split(":")[0] or s in ("'self'", "*")])
         _, body2, _ = self._req("GET", f"/?token={self.token}")
         self.assertNotIn(nonce.encode(), body2)
 
@@ -296,6 +300,42 @@ class TestHTTPAndSecurity(unittest.TestCase):
 
     def _cell_outputs_events(self) -> list[dict]:
         return [e for e in self.events if e.get("type") == "cell_outputs"]
+
+    def test_post_action_rejects_local_app_frames(self):
+        payload = json.dumps({"action": "jump", "kind": "file", "path": "/a.py", "line": 1})
+        for origin in ("http://127.0.0.1:7860", "http://localhost:7860", "null"):
+            st, _, _ = self._req(
+                "POST",
+                f"/action?token={self.token}",
+                headers={"Origin": origin, "Content-Type": "text/plain"},
+                body=payload.encode(),
+            )
+            self.assertEqual(st, 403, origin)
+        self.assertFalse([e for e in self.events if e.get("type") == "jump"])
+
+    def test_only_kernel_outputs_embed_local_frames(self):
+        frame = '<iframe src="http://127.0.0.1:7860/" width="100%" height="500"></iframe>'
+        own = f'<iframe src="http://127.0.0.1:{self.port}/"></iframe>'
+        saved = {"output_type": "display_data", "data": {"text/html": frame}, "metadata": {}}
+        self.session.cmd_render(
+            {"cells": [{"cell_type": "code", "source": "launch()", "outputs": [saved]}]}
+        )
+        page = self.session.render_notebook_html()
+        self.assertNotIn("<iframe", page)
+        self.assertIn('<a href="http://127.0.0.1:7860/"', page)
+
+        self.session._running_msgs["m1"] = {"index": 0, "code_hash": "h", "start_time": 0.0}
+        self._iopub("m1", "display_data", data={"text/html": frame + own}, metadata={})
+        page = self.session.render_notebook_html()
+        self.assertEqual(page.count("<iframe"), 1)
+        self.assertIn('sandbox="allow-scripts', page)
+        self.assertNotIn(f":{self.port}/", page)
+        self.session.cmd_sync({"cells": [{"cell_type": "code", "source": "launch()"}]})
+        self.assertEqual(self.session.render_page().count("<iframe"), 1)
+        self.assertNotIn("<iframe", self.session.render_page(export=True))
+
+        self.session.cmd_render({"cells": [{"cell_type": "code", "source": "launch()"}]})
+        self.assertEqual(self.session._live_outputs, {})
 
     def test_update_display_data_rewrites_output_in_place(self):
         self.session.cmd_render({"cells": [{"cell_type": "code", "source": "stream()"}]})

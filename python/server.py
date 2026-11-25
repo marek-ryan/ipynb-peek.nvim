@@ -208,11 +208,18 @@ _ASSET_TYPES: dict[str, str] = {
 }
 
 
+# CSP cannot exclude one port; render keeps the preview's own port out of frames.
+_LOCAL_FRAME_SOURCES = " ".join(
+    f"{scheme}://{host}:*" for scheme in ("http", "https") for host in ("127.0.0.1", "localhost")
+)
+
+
 def _page_csp(nonce: str) -> str:
     return (
         f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: http: https:; connect-src 'self'; object-src 'none'; "
-        "base-uri 'none'; frame-src 'none'; form-action 'self'"
+        f"base-uri 'none'; frame-src {_LOCAL_FRAME_SOURCES}; frame-ancestors 'none'; "
+        "form-action 'self'"
     )
 
 
@@ -252,6 +259,11 @@ class NotebookSession:
         self._stdin_thread: threading.Thread | None = None
         self._running_msgs: dict[str, dict[str, Any]] = {}
         self._pending_clear: set[int] = set()
+        # Rich outputs the running kernel produced, by id(), with a key the page
+        # keeps their frames by. Only these may embed local app frames, so a
+        # notebook from elsewhere cannot frame local services.
+        self._live_outputs: dict[int, tuple[int, dict[str, Any]]] = {}
+        self._live_seq = 0
         self._display_outputs: dict[str, list[dict[str, Any]]] = {}
         self._inspect_waiters: dict[str, tuple[threading.Event, list[str]]] = {}
 
@@ -297,6 +309,8 @@ class NotebookSession:
                     self.stale_map.get(idx),
                     token=self.token,
                     active=(self.active_index == idx),
+                    own_port=self.port,
+                    live_outputs=self._frame_keys(),
                 )
                 for idx, cell in enumerate(self.cells)
             ]
@@ -315,6 +329,8 @@ class NotebookSession:
                 token=self.token,
                 active_index=self.active_index,
                 nonce=nonce,
+                own_port=self.port,
+                live_outputs=self._frame_keys(),
             )
 
     def _broadcast_cell(self, idx: int) -> None:
@@ -326,6 +342,8 @@ class NotebookSession:
                 self.stale_map.get(idx),
                 token=self.token,
                 active=(self.active_index == idx),
+                own_port=self.port,
+                live_outputs=self._frame_keys(),
             )
         self.broadcast_sse("cell", json.dumps({"index": idx, "html": frag}))
 
@@ -395,6 +413,7 @@ class NotebookSession:
 
         self.cells = new_cells
         self.exec_state = new_exec
+        self._live_outputs = {}
         self._recompute_dag()
 
     def cmd_render(self, msg: dict[str, Any]) -> dict[str, Any]:
@@ -782,10 +801,21 @@ class NotebookSession:
         if msg_type == "execute_result":
             entry["execution_count"] = content.get("execution_count")
         self.cells[idx]["outputs"].append(entry)
+        self._track_live_output(entry)
         display_id = (content.get("transient") or {}).get("display_id")
         if isinstance(display_id, str):
             self._track_display_output(display_id, entry)
         self._broadcast_cell(idx)
+
+    def _track_live_output(self, entry: dict[str, Any]) -> None:
+        attached = {id(out) for cell in self.cells for out in cell["outputs"]}
+        live = {oid: kept for oid, kept in self._live_outputs.items() if oid in attached}
+        self._live_seq += 1
+        live[id(entry)] = (self._live_seq, entry)
+        self._live_outputs = live
+
+    def _frame_keys(self) -> dict[int, int]:
+        return {oid: seq for oid, (seq, _out) in self._live_outputs.items()}
 
     def _track_display_output(self, display_id: str, entry: dict[str, Any]) -> None:
         """Remember an output by display_id, dropping ones no cell holds anymore."""

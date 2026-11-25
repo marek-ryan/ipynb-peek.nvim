@@ -377,5 +377,134 @@ class TestRenderHelpers(unittest.TestCase):
         self.assertLess(js_bytes, 2048, f"Inline JS is {js_bytes} bytes (>= 2048)")
 
 
+GRADIO_HTML = (
+    '<div><iframe src="http://127.0.0.1:7860/" width="100%" height="500" '
+    'allow="autoplay; camera; microphone; clipboard-read; clipboard-write;" '
+    'frameborder="0" allowfullscreen></iframe></div>'
+)
+SANDBOX = 'sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-downloads"'
+
+
+class TestOutputFrames(unittest.TestCase):
+    PORT = 5123
+
+    def embed(self, raw: str) -> str:
+        return render.sanitize_html(raw, frames="embed", own_port=self.PORT)
+
+    def html_output(self, raw: str) -> dict:
+        return {"output_type": "display_data", "data": {"text/html": raw}, "metadata": {}}
+
+    def test_gradio_frame_gets_fixed_attributes(self):
+        self.assertEqual(
+            self.embed(GRADIO_HTML),
+            '<div><iframe src="http://127.0.0.1:7860/" width="100%" height="500" '
+            f'{SANDBOX} referrerpolicy="no-referrer" loading="lazy" '
+            'allow="clipboard-read; clipboard-write" data-frame="-0"></iframe></div>',
+        )
+
+    def test_ipython_iframe_and_loopback_hosts(self):
+        for src in (
+            "http://localhost:8050/?a=1&b=2",
+            "https://localhost:8443/app",
+            "HTTP://LOCALHOST:7860",
+            "http://127.0.0.1/",
+        ):
+            out = self.embed(f'<iframe\n width="640px" height="300"\n src="{src}"\n></iframe>')
+            self.assertEqual(out.count("<iframe"), 1, src)
+            self.assertIn(SANDBOX, out)
+            self.assertIn('width="640" height="300"', out)
+
+    def test_own_port_and_foreign_sources_are_stripped(self):
+        for src in (
+            f"http://127.0.0.1:{self.PORT}/?token=x",
+            f"http://localhost:{self.PORT}/",
+            "http://[::1]:7860/",
+            f"http://127.0.0.1:0{self.PORT}/",
+            "https://evil.test/",
+            "http://127.0.0.2:7860/",
+            "http://localhost.evil.test:7860/",
+            "http://localhost:7860@evil.test/",
+            "http://evil.test\\@127.0.0.1:7860/",
+            "http://127.0.0.1:99999/",
+            "//127.0.0.1:7860/",
+            "/relative",
+            "javascript:alert(1)",
+            " javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///etc/passwd",
+            "http://127.0.0.1:7860/\tx",
+            "",
+        ):
+            out = self.embed(f'<p>a</p><iframe src="{src}">inside</iframe><p>b</p>')
+            self.assertEqual(out, "<p>a</p><p>b</p>", src)
+
+    def test_srcdoc_and_extra_attributes_never_survive(self):
+        out = self.embed(
+            '<iframe srcdoc="<script>parent.x()</script>"></iframe>'
+            '<iframe src="http://127.0.0.1:7860/" srcdoc="<b>x</b>" sandbox="allow-top-navigation" '
+            'name="n" onload="x()" style="position:fixed" allow="camera; microphone"></iframe>'
+        )
+        self.assertEqual(out.count("<iframe"), 1)
+        for bad in ("srcdoc", "allow-top-navigation", "onload", "position", "camera", 'name="n"'):
+            self.assertNotIn(bad, out)
+        self.assertIn(SANDBOX, out)
+
+    def test_frame_content_and_nested_frames_are_dropped(self):
+        out = self.embed(
+            '<iframe src="http://127.0.0.1:7860/"><iframe src="http://127.0.0.1:7861/"></iframe>'
+            "<b>fallback</b></iframe><script><iframe src='http://127.0.0.1:7862/'></script>"
+        )
+        # 3.14's parser reads iframe content as raw text like browsers, older ones as markup
+        self.assertEqual(out.count("<iframe"), 1)
+        self.assertNotIn("7861", out)
+        self.assertNotIn("7862", out)
+        self.assertEqual(self.embed('<iframe src="http://127.0.0.1:7860/"/>').count("<iframe"), 1)
+
+    def test_sizes_are_bounded(self):
+        out = self.embed(
+            '<iframe src="http://127.0.0.1:7860/" width="100%;position:fixed" height="99999">'
+            "</iframe>"
+        )
+        self.assertIn('width="100%" height="500"', out)
+        out = self.embed('<iframe src="http://127.0.0.1:7860/" width="150%" height="0"></iframe>')
+        self.assertIn('width="100%" height="500"', out)
+
+    def test_every_frame_is_sandboxed(self):
+        out = self.embed(GRADIO_HTML * 3 + '<iframe src="http://localhost:1/"/>')
+        self.assertEqual(out.count("<iframe"), 4)
+        self.assertEqual(out.count(SANDBOX), 4)
+        self.assertEqual(re.findall(r'data-frame="([^"]*)"', out), ["-0", "-1", "-2", "-3"])
+
+    def test_frames_only_in_output_html(self):
+        md = f"Text\n\n<div>\n{GRADIO_HTML}\n</div>\n"
+        cell = {"index": 0, "cell_type": "markdown", "source": md}
+        self.assertNotIn("<iframe", render.render_cell_html(cell, own_port=self.PORT))
+        self.assertNotIn("<iframe", render.sanitize_html(GRADIO_HTML))
+        out = {"output_type": "display_data", "data": {"text/markdown": md}}
+        code = {"index": 0, "cell_type": "code", "source": "x", "outputs": [out]}
+        live = render.render_cell_html(code, own_port=self.PORT, live_outputs={id(out): 7})
+        self.assertNotIn("<iframe", live)
+        self.assertNotIn("7860", live)
+
+    def test_live_outputs_embed_saved_and_exported_ones_link(self):
+        out = self.html_output(GRADIO_HTML)
+        cell = {"index": 0, "cell_type": "code", "source": "demo.launch()", "outputs": [out]}
+        live = render.render_cell_html(cell, own_port=self.PORT, live_outputs={id(out): 7})
+        self.assertIn(f'<iframe src="http://127.0.0.1:7860/" width="100%" height="500" {SANDBOX}', live)
+        self.assertIn('data-frame="7-0"', live)
+        link = '<a href="http://127.0.0.1:7860/" target="_blank" rel="noopener noreferrer">'
+        saved = render.render_cell_html(cell, own_port=self.PORT)
+        exported = render.render_cell_html(
+            cell, export=True, own_port=self.PORT, live_outputs={id(out): 7}
+        )
+        unknown_port = render.render_cell_html(cell, live_outputs={id(out): 7})
+        for html_out in (saved, exported, unknown_port):
+            self.assertNotIn("<iframe", html_out)
+            self.assertIn(link, html_out)
+        doc = render.render_document([cell], export=True, own_port=self.PORT, live_outputs={id(out): 7})
+        self.assertNotIn("<iframe", doc)
+        self.assertIn(link, doc)
+
+
 if __name__ == "__main__":
     unittest.main()
