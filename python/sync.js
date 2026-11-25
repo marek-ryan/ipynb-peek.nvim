@@ -1,14 +1,20 @@
 // Eased line-level scroll sync on top of the page's jump to the line anchor:
 // interpolates inside and between anchors, glides instead of jumping, keeps
 // hands off for a moment after the reader scrolls and marks the cursor line.
-// Without this file the page falls back to its built-in scroll.
+// With line_sync = "both" the reader's own scrolls and clicks move the editor
+// cursor back. Without this file the page falls back to its built-in scroll.
 (() => {
   const nb = document.getElementById("notebook");
   const bar = document.querySelector("header.bar");
   const still = matchMedia("(prefers-reduced-motion:reduce)");
   const TAU = 40; // glide time constant, ms
   const HOLD = 1000; // hands off this long after the reader scrolls, ms
+  const GAP = 40; // at most one reader position per this many ms, one request in flight
+  const token = new URLSearchParams(location.search).get("token") || "";
   let cur, cell, pos = 0, last = 0, raf = 0, own = -1, held = 0, synced = false;
+  // follow: the editor takes reader positions; rho: the editor cursor's height in its
+  // window, kept through a scroll so the probe does not drift with the echoes
+  let follow = false, rho = .5, input = 0, shifted = 0, sent = "", busy = false, again = false, timer = 0, sentAt = 0;
 
   // a code line's highlight spans the code box, an empty line included
   document.head.append(Object.assign(document.createElement("style"), {
@@ -45,8 +51,10 @@
     return y0 + (n + .5 - s0) / (s1 - s0) * (y1 - y0);
   };
 
+  const head = () => bar ? bar.getBoundingClientRect().bottom : 0;
+
   const goal = () => {
-    const top = bar ? bar.getBoundingClientRect().bottom : 0;
+    const top = head();
     const y = scrollY + lineY() - top - cur.ratio * (innerHeight - top);
     return Math.max(0, Math.min(y, document.documentElement.scrollHeight - innerHeight));
   };
@@ -90,24 +98,90 @@
 
   const hold = () => { held = performance.now() + HOLD; synced = false; stop(); };
 
-  // Called by the page's cursor handler instead of its own scroll.
+  // Cell-level sync: no line to mark, reveal the cell the way the core does.
+  const drop = d => {
+    cur = null;
+    stop();
+    nb.querySelectorAll(".on").forEach(e => e.classList.remove("on"));
+    const c = nb.querySelector(":scope>#cell-" + d.index);
+    if (c) c.scrollIntoView({ block: "nearest" });
+    own = scrollY;
+  };
+
+  // Called by the page's cursor handler instead of its own scroll. A move the
+  // reader asked for (from: "preview") is marked but never scrolled to.
   self.Y = d => {
     if (!d) return;
+    follow = !!d.follow;
+    if (d.ratio == null) return drop(d);
     const first = !cur;
+    if (first || !d.from) { rho = d.ratio; sent = ""; }
     cur = d;
-    if (!locate() || performance.now() < held) return;
+    if (!locate() || (d.from && !first) || performance.now() < held) return;
     first || document.hidden || still.matches ? jump() : glide();
   };
 
+  // Source position at viewport y, the inverse of lineY: the cell, the offset from
+  // its marker and, below its last anchor, how far into that stretch y lies.
+  const at = y => {
+    let c;
+    for (c of nb.children) if (c.getBoundingClientRect().bottom > y) break;
+    if (!c || c.dataset.index == null) return null;
+    const box = c.getBoundingClientRect();
+    let s0 = 0, y0 = box.top;
+    y = Math.max(y, y0);
+    for (const a of c.querySelectorAll("[data-l]")) {
+      if (!a.getClientRects().length) continue;
+      const [l, e] = span(a), r = a.getBoundingClientRect();
+      if (y < r.top) return { c, line: l > s0 ? s0 + Math.floor((y - y0) / (r.top - y0) * (l - s0)) : s0 - 1 };
+      if (y < r.bottom) return { c, line: l + Math.min(e - l, Math.floor((y - r.top) / r.height * (e + 1 - l))) };
+      s0 = e + 1; y0 = r.bottom;
+    }
+    return { c, line: s0, tail: Math.round(Math.min(.999, Math.max(0, (y - y0) / (box.bottom - y0) || 0)) * 1000) / 1000 };
+  };
+
+  const ask = (action, hit, ratio) => {
+    const b = { action, index: +hit.c.dataset.index, line: hit.line, ratio };
+    if (hit.tail != null) b.tail = hit.tail;
+    return b;
+  };
+
+  const post = b => fetch("/action?token=" + encodeURIComponent(token), {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b),
+  });
+
+  // The line at the editor cursor's height becomes the cursor line. Newest wins:
+  // a position that lands while a request is out goes when it returns.
+  const probe = () => {
+    timer = 0;
+    if (busy) { again = true; return; }
+    const top = head(), hit = at(top + rho * (innerHeight - top));
+    if (!hit) return;
+    const b = ask("scroll", hit, rho), key = JSON.stringify(b);
+    if (key == sent) return;
+    sent = key; busy = true; sentAt = performance.now();
+    post(b).catch(() => {}).finally(() => {
+      busy = false;
+      if (again) { again = false; queue(); }
+    });
+  };
+  const queue = () => { timer ||= setTimeout(probe, Math.max(0, sentAt + GAP - performance.now())); };
+
+  // Input on the page, or a scroll well clear of any re-render or reflow (a
+  // scrollbar drag sends no input event): only these move the editor.
+  const user = () => follow && cur && (performance.now() < input || performance.now() - shifted > 150);
+  const touch = () => { input = performance.now() + 800; };
+
   // A re-render or a streamed output keeps a pinned line pinned, but never
   // grabs the page back from a reader who scrolled away.
-  const repin = () => cur && locate() && synced && !raf && jump();
+  const repin = () => { shifted = performance.now(); cur && locate() && synced && !raf && jump(); };
   new MutationObserver(repin).observe(nb, { childList: true });
   nb.addEventListener("load", repin, true);
   addEventListener("resize", repin);
-  addEventListener("wheel", hold, { passive: true });
-  addEventListener("touchmove", hold, { passive: true });
-  addEventListener("keydown", e => /^(Arrow|Page|Home|End| $)/.test(e.key) && hold());
+  addEventListener("wheel", () => { touch(); hold(); }, { passive: true });
+  addEventListener("touchmove", () => { touch(); hold(); }, { passive: true });
+  addEventListener("pointerdown", touch, { passive: true });
+  addEventListener("keydown", e => /^(Arrow|Page|Home|End| $)/.test(e.key) && (touch(), hold()));
   addEventListener("scroll", () => {
     if (Math.abs(scrollY - own) < 2) return;
     // Wheel, touch and keys stop a glide before their scroll lands, so a shift
@@ -115,6 +189,20 @@
     // from there. So is a shift that left a pinned line in place.
     if (raf) pos = own = scrollY;
     else if (synced && cell && cell.isConnected && Math.abs(goal() - scrollY) < 2) own = scrollY;
-    else hold();
+    else {
+      hold();
+      if (user()) queue();
+    }
   }, { passive: true });
+
+  // A click on a code line or markdown block puts the cursor there, at the height
+  // it was clicked. Links, buttons, outputs, selections and double clicks keep theirs.
+  nb.addEventListener("click", e => {
+    if (!follow || e.button || e.detail > 1 || !getSelection().isCollapsed) return;
+    if (e.target.closest("a,button,input,select,textarea,summary,label,.cell-outputs")) return;
+    const hit = at(e.clientY), top = head();
+    if (!hit || !hit.c.contains(e.target)) return;
+    sent = "";
+    post(ask("click", hit, Math.min(1, Math.max(0, (e.clientY - top) / (innerHeight - top))))).catch(() => {});
+  });
 })();

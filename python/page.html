@@ -66,7 +66,7 @@ const T={{TOKEN_JSON}},$=id=>document.getElementById(id),nb=$("notebook"),dot=$(
 const q=encodeURIComponent(T),post=b=>fetch("/action?token="+q,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});
 const es=new EventSource("/events?token="+q),on=(n,f)=>es.addEventListener(n,f),J=e=>JSON.parse(e.data);
 let P,L;
-const S=d=>{P=d||P;if(!P)return;const c=C(P.index);for(const e of nb.children)e.classList.toggle("active",e==c);if(!c)return;if(P.ratio==null)return c.scrollIntoView({block:"nearest"});if(self.Y)return Y(d);
+const S=d=>{P=d||P;if(!P)return;const c=C(P.index);for(const e of nb.children)e.classList.toggle("active",e==c);if(!c)return;if(self.Y)return Y(d);if(P.ratio==null)return c.scrollIntoView({block:"nearest"});
 const h=nb.offsetTop,a=[...c.querySelectorAll("[data-l]")].filter(a=>a.dataset.l<=P.line&&a.offsetParent).pop()||c,y=a.getBoundingClientRect().top+Math.min(a.offsetHeight,24)/2-h-(innerHeight-h)*P.ratio;
 scrollTo({top:L=scrollY+y,behavior:y*y>1e6||matchMedia("(prefers-reduced-motion)").matches?"instant":"smooth"})};
 es.onopen=()=>dot&&dot.classList.remove("off");
