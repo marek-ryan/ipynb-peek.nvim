@@ -633,6 +633,11 @@ local function draw(bufnr)
   if not (state and state.cells and vim.api.nvim_buf_is_loaded(bufnr)) then
     return
   end
+  -- Closing the session on exit reports the cells idle after image.clear ran;
+  -- a draw then would send the images to the terminal again.
+  if vim.v.exiting ~= vim.NIL then
+    return
+  end
   local width = text_width(bufnr, state.width)
   state.width = width
   local parsed, lines, matched = match(bufnr, state)
