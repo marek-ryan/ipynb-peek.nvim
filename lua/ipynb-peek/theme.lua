@@ -55,6 +55,8 @@ local CODE = {
   klo = { "@keyword.repeat", "Repeat" },
   kex = { "@keyword.exception", "Exception" },
   kco = { "@keyword.coroutine" },
+  no = { "@constant", "Constant" },
+  ty = { "@type", "Type" },
 }
 
 -- the code highlighter tries @group.lang before @group, and so do we
@@ -91,10 +93,11 @@ function M.clean(colors)
   local clean, bad = {}, {}
   local function walk(src, dst, prefix)
     for key, value in pairs(src) do
-      if prefix == "" and (key == "dark" or key == "light") and type(value) == "table" then
+      local by_background = prefix == "" and (key == "dark" or key == "light")
+      if by_background and type(value) == "table" then
         dst[key] = {}
         walk(value, dst[key], key .. ".")
-      elseif type(key) == "string" and is_color(value) then
+      elseif not by_background and type(key) == "string" and is_color(value) then
         dst[key] = value
       else
         bad[#bad + 1] = prefix .. tostring(key)
@@ -117,7 +120,8 @@ end
 function M.collect(overrides, lang)
   local mode = vim.o.background == "light" and "light" or "dark"
   local forced = {}
-  for _, src in ipairs({ overrides or {}, (overrides or {})[mode] or {} }) do
+  local by_mode = (overrides or {})[mode]
+  for _, src in ipairs({ overrides or {}, type(by_mode) == "table" and by_mode or {} }) do
     for key, value in pairs(src) do
       if is_color(value) then
         forced[key] = value
