@@ -171,7 +171,7 @@ The preview follows the cursor line, not only its cell. The line (code) or block
 
 `python/sync.js` adds eased scrolling, interpolation inside paragraphs and between anchors, a highlight on the cursor line, and a one-second hands-off after you scroll the page yourself. Delete it and the page falls back to the plain jump.
 
-With `line_sync = "both"` (the default) the sync also runs the other way. Scroll the page and the line at the cursor's height in the Neovim window becomes the cursor line, at the same height. Click a code line or markdown block and the cursor jumps there, at the height you clicked. Clicks on links, buttons and outputs and text selections are left alone, and a double click moves the cursor once, on its first click. Any scroll the page did not make itself counts as yours, so a find-in-page jump moves the cursor too. The cursor only follows in normal mode. `:IpynbPeekSync off|forward|both` switches the mode for the session.
+With `line_sync = "both"` (the default) the sync also runs the other way. Scroll the page and the line at the cursor's height in the Neovim window becomes the cursor line, at the same height. Click a code line or markdown block and the cursor jumps there, at the height you clicked as far as `scrolloff` allows. Clicks on links, buttons and outputs and text selections are left alone, and a double click moves the cursor once, on its first click. Any scroll the page did not make itself counts as yours, so a find-in-page jump moves the cursor too. The cursor only follows in normal mode. `:IpynbPeekSync off|forward|both` switches the mode for the session.
 
 ## Commands & Motions
 
