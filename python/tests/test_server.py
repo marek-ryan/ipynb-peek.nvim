@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import http.client
 import json
 import os
@@ -352,7 +353,7 @@ class TestHTTPAndSecurity(unittest.TestCase):
         self.assertEqual([o["output_type"] for o in outputs], ["display_data", "stream"])
         self.assertEqual(outputs[0]["data"], {"text/markdown": "Hello **world**"})
         self.assertNotIn("transient", outputs[0])
-        # Still running: the preview updates now, nvim gets the outputs at idle
+        # Within one interval: the preview updates now, nvim hears of it with the idle event
         self.assertEqual(self._cell_outputs_events(), [])
         last_event, last_data = list(sse.queue)[-1]
         self.assertEqual(last_event, "cell")
@@ -390,7 +391,10 @@ class TestHTTPAndSecurity(unittest.TestCase):
         )
         self.session._running_msgs["m2"] = {"index": 2, "code_hash": "h", "start_time": 0.0}
         self.events.clear()
+        self.session._clock = lambda: 0.0
         self._display("m2", "update_display_data", "d1", {"text/plain": "2"})
+        self.session._clock = lambda: server.LIVE_OUTPUTS_INTERVAL
+        self.session._flush_live_outputs()
 
         self.assertEqual(self.session.cells[1]["outputs"][0]["data"], {"text/plain": "2"})
         reported = self._cell_outputs_events()
@@ -430,6 +434,194 @@ class TestHTTPAndSecurity(unittest.TestCase):
         self.assertEqual(list(sse.queue)[-1], ("theme", ":root{}"))
         _, body, _ = self._req("GET", f"/?token={self.token}")
         self.assertIn(b'<style id="theme"></style>', body)
+
+
+class TestLiveOutputs(unittest.TestCase):
+    """cell_outputs reach Neovim while a cell runs, at most one per cell per interval."""
+
+    def setUp(self):
+        # Outputs are mutated in place, so keep each event as it was sent.
+        self.events: list[dict] = []
+        self.session = server.NotebookSession(
+            emit_fn=lambda e: self.events.append(copy.deepcopy(e))
+        )
+        self.now = 0.0
+        self.session._clock = lambda: self.now
+        self.session.cmd_render(
+            {"cells": [{"cell_type": "code", "source": "a"}, {"cell_type": "code", "source": "b"}]}
+        )
+
+    def tearDown(self):
+        self.session.close()
+
+    def _iopub(self, parent: str, msg_type: str, **content):
+        self.session._handle_iopub_msg(
+            {"parent_header": {"msg_id": parent}, "msg_type": msg_type, "content": content}
+        )
+
+    def _start(self, parent: str, idx: int, ec: int):
+        self.session._running_msgs[parent] = {"index": idx, "code_hash": "h", "start_time": 0.0}
+        self._iopub(parent, "status", execution_state="busy")
+        self._iopub(parent, "execute_input", execution_count=ec)
+
+    def _print(self, parent: str, text: str):
+        self._iopub(parent, "stream", name="stdout", text=text)
+
+    def _update(self, parent: str, display_id: str, data: dict):
+        transient = {"display_id": display_id}
+        self._iopub(parent, "update_display_data", data=data, metadata={}, transient=transient)
+
+    def _tick(self, seconds: float):
+        self.now += seconds
+        self.session._flush_live_outputs()
+
+    def _reported(self, idx: int | None = None) -> list[dict]:
+        return [
+            e
+            for e in self.events
+            if e.get("type") == "cell_outputs" and (idx is None or e["index"] == idx)
+        ]
+
+    def test_stream_chunks_within_an_interval_make_one_event(self):
+        interval = server.LIVE_OUTPUTS_INTERVAL
+        self._start("m1", 0, 1)
+        for i in range(5):
+            self._print("m1", f"{i}\n")
+            self._tick(interval / 10)
+        self.assertEqual(self._reported(), [])
+
+        self._tick(interval * 0.6)
+        reported = self._reported()
+        self.assertEqual(len(reported), 1)
+        self.assertEqual(reported[0]["execution_count"], 1)
+        self.assertEqual(reported[0]["outputs"][0]["text"], "0\n1\n2\n3\n4\n")
+
+        self._tick(interval * 2)
+        self.assertEqual(len(self._reported()), 1, "nothing changed, nothing sent")
+        self._print("m1", "5\n")
+        self._tick(interval * 0.6)
+        self.assertEqual(len(self._reported()), 1)
+        self._tick(interval * 0.6)
+        self.assertEqual(self._reported()[-1]["outputs"][0]["text"], "0\n1\n2\n3\n4\n5\n")
+
+    def test_idle_event_carries_full_outputs_and_ends_the_cell(self):
+        self._start("m1", 0, 3)
+        self._print("m1", "partial\n")
+        self._tick(server.LIVE_OUTPUTS_INTERVAL)
+        self._iopub("m1", "display_data", data={"text/plain": "shown"}, metadata={})
+        self._iopub("m1", "error", ename="ValueError", evalue="bad", traceback=["tb"])
+        self._iopub("m1", "status", execution_state="idle")
+
+        reported = self._reported()
+        self.assertEqual(len(reported), 2)
+        self.assertEqual([o["output_type"] for o in reported[0]["outputs"]], ["stream"])
+        final = reported[-1]
+        self.assertEqual(final["execution_count"], 3)
+        self.assertEqual(final["outputs"], self.session.cells[0]["outputs"])
+        self.assertEqual(
+            [o["output_type"] for o in final["outputs"]], ["stream", "display_data", "error"]
+        )
+        idle_at = self.events.index(final)
+        self.assertEqual(self.events[idle_at + 1]["type"], "cell_status")
+
+        self._tick(10)
+        self.assertEqual(len(self._reported()), 2)
+
+    def test_quick_cell_reports_once(self):
+        self._start("m1", 0, 1)
+        self._print("m1", "hi\n")
+        self._iopub("m1", "status", execution_state="idle")
+        self._tick(10)
+        self.assertEqual(
+            [(e["index"], e["outputs"][0]["text"]) for e in self._reported()], [(0, "hi\n")]
+        )
+
+    def test_clear_output_is_reported(self):
+        self._start("m1", 0, 1)
+        self._print("m1", "old\n")
+        self._tick(server.LIVE_OUTPUTS_INTERVAL)
+        self._iopub("m1", "clear_output", wait=False)
+        self._tick(server.LIVE_OUTPUTS_INTERVAL)
+        self.assertEqual(self._reported()[-1]["outputs"], [])
+
+        self._iopub("m1", "clear_output", wait=True)
+        self._print("m1", "new\n")
+        self._tick(server.LIVE_OUTPUTS_INTERVAL)
+        self.assertEqual(self._reported()[-1]["outputs"][0]["text"], "new\n")
+
+    def test_update_display_burst_coalesces(self):
+        interval = server.LIVE_OUTPUTS_INTERVAL
+        self._start("m1", 0, 1)
+        shown = {"data": {"text/plain": "0"}, "metadata": {}, "transient": {"display_id": "d1"}}
+        self._iopub("m1", "display_data", **shown)
+        for i in range(1, 41):
+            self._update("m1", "d1", {"text/plain": str(i)})
+            self._tick(interval / 32)
+        reported = self._reported()
+        self.assertEqual(len(reported), 1)
+        self.assertIn(reported[0]["outputs"][0]["data"]["text/plain"], ("32", "33"))
+        self._iopub("m1", "status", execution_state="idle")
+        self.assertEqual(len(self._reported()), 2)
+        self.assertEqual(self._reported()[-1]["outputs"][0]["data"], {"text/plain": "40"})
+
+        # Cell 1 updating cell 0's handle: cell 0 never goes idle, so its last report is final
+        self.events.clear()
+        self._start("m2", 1, 2)
+        for i in range(41, 81):
+            self._update("m2", "d1", {"text/plain": str(i)})
+            self._tick(interval / 4)
+        self._iopub("m2", "status", execution_state="idle")
+        to_cell0 = self._reported(0)
+        self.assertLessEqual(len(to_cell0), 40 // 4 + 1)
+        self.assertEqual(to_cell0[-1]["execution_count"], 1)
+        self.assertEqual(to_cell0[-1]["outputs"][0]["data"], {"text/plain": "80"})
+        order = [e["index"] for e in self._reported()]
+        self.assertEqual(order[-2:], [0, 1], "cell 0's last report comes before cell 1's final")
+        self._tick(10)
+        self.assertEqual(len(self._reported(0)), len(to_cell0))
+
+    def test_interleaved_cells_report_separately_and_stop_at_idle(self):
+        interval = server.LIVE_OUTPUTS_INTERVAL
+        self._start("m1", 0, 1)
+        self._start("m2", 1, 2)
+        for i in range(4):
+            self._print("m1", f"a{i}\n")
+            self._print("m2", f"b{i}\n")
+            self._tick(interval * 0.3)
+        self.assertEqual([e["index"] for e in self._reported()], [0, 1])
+
+        self._print("m1", "a-last\n")
+        self._iopub("m1", "status", execution_state="idle")
+        final_at = len(self.events)
+        for i in range(4, 8):
+            self._print("m2", f"b{i}\n")
+            self._tick(interval * 0.7)
+        self._iopub("m2", "status", execution_state="idle")
+        self._tick(10)
+
+        cell0, cell1 = self._reported(0), self._reported(1)
+        self.assertEqual(len(cell0), 2)
+        self.assertEqual(cell0[-1]["outputs"][0]["text"], "a0\na1\na2\na3\na-last\n")
+        self.assertEqual(cell1[-1]["outputs"][0]["text"], "".join(f"b{i}\n" for i in range(8)))
+        self.assertGreater(len(cell1), 2)
+        later = [e for e in self.events[final_at:] if e.get("type") == "cell_outputs"]
+        self.assertEqual({e["index"] for e in later}, {1})
+
+    def test_pending_report_follows_a_cell_moved_by_sync(self):
+        self._start("m1", 0, 1)
+        self._print("m1", "x\n")
+        self.session.cmd_sync(
+            {
+                "cells": [
+                    {"cell_type": "code", "source": "new"},
+                    {"cell_type": "code", "source": "a"},
+                    {"cell_type": "code", "source": "b"},
+                ]
+            }
+        )
+        self._tick(server.LIVE_OUTPUTS_INTERVAL)
+        reported = [(e["index"], e["outputs"][0]["text"]) for e in self._reported()]
+        self.assertEqual(reported, [(1, "x\n")])
 
 
 class TestStdioProtocol(unittest.TestCase):

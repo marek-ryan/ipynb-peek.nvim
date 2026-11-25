@@ -210,6 +210,31 @@ class TestRealKernelE2E(unittest.TestCase):
         self.assertEqual(len(updates), 1)
         self.assertEqual(updates[0]["outputs"][0]["data"]["text/markdown"], "from another cell")
 
+    def test_running_cell_reports_outputs_while_it_runs(self):
+        kernel_name = os.environ.get("IPYNB_PEEK_E2E_KERNEL", "python3")
+        code = "import time\nfor i in range(20):\n    print(i, flush=True)\n    time.sleep(0.05)"
+        nb = {
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": {"kernelspec": {"name": kernel_name}},
+            "cells": [{"cell_type": "code", "source": code, "execution_count": None, "outputs": []}],
+        }
+        self.assertTrue(self._send("render", notebook=json.dumps(nb), dir=self.tmpdir.name)["ok"])
+        self.assertTrue(self._send("execute", index=0, code="pass")["ok"])
+        self._wait_cell_idle(0)
+
+        self.events.clear()
+        started = time.monotonic()
+        self.assertTrue(self._send("execute", index=0, code=code)["ok"])
+        st, final = self._wait_cell_idle(0)
+        elapsed = time.monotonic() - started
+        self.assertFalse(st["has_error"])
+        reports = [e for e in self.events if e.get("type") == "cell_outputs"]
+        self.assertGreaterEqual(len(reports), 3)
+        self.assertLessEqual(len(reports), elapsed / 0.1 + 2)
+        assert final is not None
+        self.assertEqual(final["outputs"][0]["text"], "".join(f"{i}\n" for i in range(20)))
+
 
 if __name__ == "__main__":
     unittest.main()

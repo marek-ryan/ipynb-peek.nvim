@@ -193,6 +193,10 @@ Pygments token classes map onto the groups. Where pygments is coarser than trees
 
 A transparent colorscheme leaves `Normal` without a background. The page then uses a stock dark (or light) one; `theme_colors = { bg = "#rrggbb" }` sets it to match your terminal, and only fills in while `Normal` has no background of its own. Every other palette key is forced: `fg`, `surface`, `code_bg`, `border`, `muted`, `accent`, `link`, `h1`-`h6` and the pygments classes (`k`, `s`, `c`, `nf`...). Put keys under `dark = {...}` or `light = {...}` to apply them on that `background` only. Values must be `"#rrggbb"`; others are dropped with a warning.
 
+### Outputs of a running cell
+
+Neovim gets a cell's outputs while it runs, not only when it finishes: prints, displays, errors, `clear_output` and display handle updates, also those that land in other cells. A fast stream is batched to at most one update per cell every 100 ms, and the last one goes out as soon as the cell finishes. The buffer counts as modified from the first update, so a `:w` during a long run saves the outputs so far.
+
 ## Commands & Motions
 
 | Command | Default Keymap | Description |
