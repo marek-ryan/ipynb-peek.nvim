@@ -736,6 +736,7 @@ local function init()
       end
     end,
   })
+  vim.api.nvim_create_autocmd("FocusGained", { group = group, callback = image.resend })
   vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = image.clear })
   image.on_ready(function()
     for bufnr, state in pairs(buffers) do

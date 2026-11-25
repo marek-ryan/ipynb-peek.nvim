@@ -274,6 +274,16 @@ function M.acquire(bufnr, keys)
   end
 end
 
+--- Sends every shown image again. A terminal attaching to tmux later, such as
+--- a new kitty window, has none of them and would leave their cells blank.
+function M.resend()
+  for _, img in pairs(images) do
+    if img.backend then
+      img.backend.transmit(img.id, img.path, img.cols, img.rows)
+    end
+  end
+end
+
 --- Drops the images {bufnr} shows that are not in {keep} (all with nil), and
 --- frees them in the terminal once no buffer shows them.
 function M.release(bufnr, keep)

@@ -612,6 +612,9 @@ describe("inline images in notebook buffers", function()
     vim.api.nvim_exec_autocmds("VimResized", {})
     vim.wait(100)
     assert.are.equal(1, #calls)
+    -- a tmux client attaching from a new terminal window
+    vim.api.nvim_exec_autocmds("FocusGained", {})
+    assert.are.same(calls[1], calls[2])
   end)
 
   it("keeps the placeholder line without a backend or with images off", function()

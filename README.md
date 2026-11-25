@@ -213,7 +213,9 @@ to see saved ones, and the buffer text and the saved file never change.
   terminal and writes the escape sequences; anywhere else, and for JPEG, GIF
   and SVG, the placeholder line stays. Image rows are not counted toward
   `max_lines`: text rows are capped as before and every image shows whole, at
-  its place among them. Images are cached as files under
+  its place among them. A tmux client attaching from a new terminal window
+  gets the images again when Neovim sees the focus (`set -g focus-events on`).
+  Images are cached as files under
   `stdpath("cache")/ipynb-peek/images`, removed when the buffer is wiped or
   Neovim exits.
 - Lines wrap at word boundaries to the window's text width and re-wrap when the
