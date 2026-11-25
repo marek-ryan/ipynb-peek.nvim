@@ -258,15 +258,50 @@ local function find_exact_unused(prev_cells, used_prev, cell_type, source)
   return nil, nil
 end
 
+--- Share of the longer text kept as a common prefix and suffix, from 0 to 1.
+local function similarity(a, b)
+  local len = math.max(#a, #b)
+  if len == 0 then
+    return 1
+  end
+  local short = math.min(#a, #b)
+  local head = 0
+  while head < short and a:byte(head + 1) == b:byte(head + 1) do
+    head = head + 1
+  end
+  local tail = 0
+  while tail < short - head and a:byte(#a - tail) == b:byte(#b - tail) do
+    tail = tail + 1
+  end
+  return (head + tail) / len
+end
+
+--- The unused entry among `candidates` whose source shares the most text with
+--- `source`, at least half of it.
+local function most_similar(prev_cells, used_prev, candidates, cell_type, source)
+  local best, best_score
+  for _, j in ipairs(candidates) do
+    local prev = prev_cells[j]
+    if not used_prev[j] and prev.cell_type == cell_type and type(prev.source) == "string" then
+      local score = similarity(prev.source, source)
+      if score >= 0.5 and (not best or score > best_score) then
+        best, best_score = j, score
+      end
+    end
+  end
+  return best
+end
+
 --- Only the first `positional` entries of `prev_cells` can match by position.
 local function reconcile_cells(parsed, sources, prev_cells, positional)
-  local matched, used_prev = {}, {}
+  local matched, used_prev, anchor = {}, {}, {}
 
   for i, cell in ipairs(parsed) do
     local prev = i <= positional and prev_cells[i] or nil
     if prev and prev.cell_type == cell.cell_type and prev.source == sources[i] then
       matched[i] = prev
       used_prev[i] = true
+      anchor[i] = i
     end
   end
 
@@ -275,6 +310,38 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
       local j, prev = find_exact_unused(prev_cells, used_prev, cell.cell_type, sources[i])
       if prev then
         matched[i] = prev
+        used_prev[j] = true
+        anchor[i] = j
+      end
+    end
+  end
+
+  -- An edited cell goes by its text among the stored cells between the exact
+  -- matches around it, and the cells a report dropped from its position. By
+  -- position alone, a cell inserted above an edited one takes that cell's entry,
+  -- and a cell undo brings back no longer matches its stored source exactly.
+  for i, cell in ipairs(parsed) do
+    if not matched[i] then
+      local lo, hi = i - 1, i + 1
+      while lo > 0 and not anchor[lo] do
+        lo = lo - 1
+      end
+      while hi <= #parsed and not anchor[hi] do
+        hi = hi + 1
+      end
+      local candidates = {}
+      local last = math.min(hi <= #parsed and anchor[hi] - 1 or positional, positional)
+      for j = lo > 0 and anchor[lo] + 1 or 1, last do
+        candidates[#candidates + 1] = j
+      end
+      for j = positional + 1, #prev_cells do
+        if prev_cells[j].dropped_at == i then
+          candidates[#candidates + 1] = j
+        end
+      end
+      local j = most_similar(prev_cells, used_prev, candidates, cell.cell_type, sources[i])
+      if j then
+        matched[i] = prev_cells[j]
         used_prev[j] = true
       end
     end
@@ -302,8 +369,9 @@ local function table_entries(list)
 end
 
 --- Matches the buffer's cells against the stored ones. `detached` cells (dropped
---- from the buffer since the last save) only come back on an exact match, e.g.
---- after an undo or when a cut cell is pasted elsewhere.
+--- from the buffer since the last save) come back on an exact match, e.g. when a
+--- cut cell is pasted elsewhere, or at the position they were dropped from with
+--- similar text, e.g. after an undo.
 local function match_stored(state, parsed, sources)
   local kept = table_entries(state.cells)
   local pool = vim.list_extend(vim.list_extend({}, kept), table_entries(state.detached))
@@ -334,11 +402,13 @@ local function align_cells(state, parsed, sources)
     end
     moved = moved or entry ~= kept[i] or entry.source ~= sources[i]
     entry.source = sources[i]
+    entry.dropped_at = nil
     aligned[i] = entry
   end
   local detached = {}
   for j, prev in ipairs(pool) do
     if not used[j] then
+      prev.dropped_at = j <= #kept and j or prev.dropped_at
       detached[#detached + 1] = prev
     end
   end

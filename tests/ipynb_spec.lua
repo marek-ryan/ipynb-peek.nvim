@@ -441,6 +441,68 @@ describe("ipynb output reports after cell edits", function()
     })
   end)
 
+  it("brings back an edited cell that a report dropped when undo restores it", function()
+    vim.bo[bufnr].undolevels = 1000
+    vim.api.nvim_buf_set_lines(bufnr, 7, 8, false, { "b = 20" })
+    vim.cmd("let &undolevels = &undolevels")
+    vim.api.nvim_buf_set_lines(bufnr, 5, 8, false, {})
+    report(0, 3, "a2\n")
+    vim.cmd("silent undo")
+    assert_cells(save(), {
+      { "a = 1", outputs = { "a2\n" }, ec = 3, id = "c0" },
+      { "# Title", id = "m0" },
+      { "b = 20", outputs = { "b\n" }, ec = 2, id = "c1" },
+    })
+  end)
+
+  it("brings back an edited cell merged away at a report when undo splits it again", function()
+    vim.bo[bufnr].undolevels = 1000
+    vim.api.nvim_buf_set_lines(bufnr, 4, 5, false, { "# # Title 2" })
+    vim.cmd("let &undolevels = &undolevels")
+    vim.api.nvim_buf_set_lines(bufnr, 3, 4, false, {})
+    report(1, 4, "b2\n")
+    vim.cmd("silent undo")
+    assert_cells(save(), {
+      { "a = 1", outputs = { "a\n" }, ec = 1, id = "c0" },
+      { "# Title 2", id = "m0" },
+      { "b = 2", outputs = { "b2\n" }, ec = 4, id = "c1" },
+    })
+  end)
+
+  it("keeps a cell inserted above an edited cell off that cell's entry", function()
+    vim.api.nvim_buf_set_lines(bufnr, 7, 8, false, { "b = 5" })
+    vim.api.nvim_buf_set_lines(bufnr, 6, 6, false, { "# %%", "n = 0", "" })
+    report(3, 5, "b5\n")
+    assert_cells(save(), {
+      { "a = 1", outputs = { "a\n" }, ec = 1, id = "c0" },
+      { "# Title", id = "m0" },
+      { "n = 0", id = false },
+      { "b = 5", outputs = { "b5\n" }, ec = 5, id = "c1" },
+    })
+  end)
+
+  it("keeps an edited cell's id and outputs when a cell is added below it", function()
+    vim.api.nvim_buf_set_lines(bufnr, 7, 8, false, { "b = 20" })
+    vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "", "# %%", "d = 4" })
+    assert_cells(save(), {
+      { "a = 1", outputs = { "a\n" }, ec = 1, id = "c0" },
+      { "# Title", id = "m0" },
+      { "b = 20", outputs = { "b\n" }, ec = 2, id = "c1" },
+      { "d = 4", id = false },
+    })
+  end)
+
+  it("gives a new cell typed where a report dropped a cell a fresh entry", function()
+    vim.api.nvim_buf_set_lines(bufnr, 5, 8, false, {})
+    report(0, 3, "a2\n")
+    vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "", "# %%", "n = 0" })
+    assert_cells(save(), {
+      { "a = 1", outputs = { "a2\n" }, ec = 3, id = "c0" },
+      { "# Title", id = "m0" },
+      { "n = 0", id = false },
+    })
+  end)
+
   it("saves an unchanged notebook byte for byte, also after a report that changes nothing", function()
     assert.are.equal(original, save())
     ipynb.update_cell_outputs(bufnr, 2, 2, { { output_type = "stream", name = "stdout", text = "b\n" } })
