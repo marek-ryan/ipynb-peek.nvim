@@ -290,6 +290,29 @@ describe("output.virt_lines", function()
   end)
 end)
 
+describe("output block style", function()
+  after_each(function()
+    output.setup({ enable = false, gutter = "│ " })
+    vim.cmd("silent! %bwipeout!")
+  end)
+
+  it("draws the gutter given and wraps to the width it leaves", function()
+    output.setup({ enable = true, gutter = "┃  " }, "x")
+    local bufnr = open_notebook({ code_cell("c0", { "x" }, { stream(string.rep("word ", 40) .. "\n") }) })
+    local text_width = vim.api.nvim_win_get_width(0) - vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].textoff
+    local rows = blocks(bufnr)[1]
+    assert.is_true(#rows > 1)
+    for _, row in ipairs(rows) do
+      assert.are.equal("┃  word", vim.fn.strcharpart(row, 0, 7))
+      assert.is_true(vim.api.nvim_strwidth(row) <= text_width)
+    end
+    assert.is_true(vim.api.nvim_strwidth(rows[1]) > text_width - 8)
+
+    output.setup({ gutter = "" })
+    assert.are.equal("word", blocks(bufnr)[1][1]:sub(1, 4))
+  end)
+end)
+
 describe("output.virt_lines on output far over the cap", function()
   local real_wrap = output.wrap
   local wrapped_rows

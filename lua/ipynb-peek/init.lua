@@ -92,6 +92,8 @@ M.config = {
     --- Rows an inline image takes at most; image rows do not count toward
     --- max_lines.
     image_lines = 20,
+    --- Drawn before every row of a block.
+    gutter = "│ ",
   },
 }
 

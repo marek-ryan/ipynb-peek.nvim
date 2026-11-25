@@ -11,8 +11,6 @@ local uv = vim.uv or vim.loop
 local M = {}
 
 local ns = vim.api.nvim_create_namespace("ipynb-peek-output")
-local GUTTER = "│ "
-local GUTTER_WIDTH = 2
 local MIN_WIDTH = 20
 local FALLBACK_WIDTH = 80
 local REDRAW_DELAY_MS = 40
@@ -53,7 +51,8 @@ local HL_LINKS = {
   [HL.more] = "Comment",
 }
 
-local opts = { enable = false, max_lines = 12, images = "placeholder", image_lines = 20 }
+local opts = { enable = false, max_lines = 12, images = "placeholder", image_lines = 20, gutter = "│ " }
+local gutter, gutter_width = "│ ", 2
 local open_hint = ":IpynbPeekOutputOpen"
 local buffers = {}
 local next_id = 0
@@ -429,9 +428,9 @@ end
 
 local function chunks(row)
   if row[1] == "" then
-    return { { GUTTER, HL.gutter } }
+    return { { gutter, HL.gutter } }
   end
-  return { { GUTTER, HL.gutter }, { row[1], row[2] } }
+  return { { gutter, HL.gutter }, { row[1], row[2] } }
 end
 
 --- virt_lines for {parts} wrapped to {width}. Past {max_lines} rows the block
@@ -522,7 +521,7 @@ function M.virt_lines(parts, width, max_lines, hint, follow, image_rows)
     end
     local where = gap == 1 and #virt > 0 and "earlier" or "more"
     local text = string.format("... %d %s %s: %s", hidden, where, hidden == 1 and "line" or "lines", hint)
-    table.insert(virt, gap, { { GUTTER, HL.gutter }, { text, HL.more } })
+    table.insert(virt, gap, { { gutter, HL.gutter }, { text, HL.more } })
   end
   return virt
 end
@@ -555,7 +554,7 @@ local function image_rows(bufnr, width, keys)
     keys[#keys + 1] = img.key
     local rows = {}
     for r, text in ipairs(img.lines) do
-      rows[r] = { { GUTTER, HL.gutter }, { text, img.hl } }
+      rows[r] = { { gutter, HL.gutter }, { text, img.hl } }
     end
     return rows
   end
@@ -572,7 +571,7 @@ local function text_width(bufnr, fallback)
     return fallback or FALLBACK_WIDTH
   end
   local info = vim.fn.getwininfo(win)[1]
-  return math.max(MIN_WIDTH, info.width - info.textoff - GUTTER_WIDTH)
+  return math.max(MIN_WIDTH, info.width - info.textoff - gutter_width)
 end
 
 local function new_entry(nb_cell, id)
@@ -952,6 +951,8 @@ end
 --- {open_key} is the mapping named in the "... more lines" row.
 function M.setup(user_opts, open_key)
   opts = vim.tbl_extend("force", opts, user_opts or {})
+  gutter = type(opts.gutter) == "string" and opts.gutter or "│ "
+  gutter_width = vim.api.nvim_strwidth(gutter)
   open_hint = open_key or ":IpynbPeekOutputOpen"
   for bufnr, state in pairs(buffers) do
     for _, entry in ipairs(all_entries(state)) do

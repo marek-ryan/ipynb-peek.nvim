@@ -63,6 +63,7 @@ require("ipynb-peek").setup({
     max_lines = 12,          -- rows per output block; one "... N more lines" row stands for the rest
     images = "placeholder",  -- "inline" draws PNGs in kitty/ghostty, tmux included (needs snacks.nvim)
     image_lines = 20,        -- rows an inline image takes at most
+    gutter = "│ ",           -- drawn before every row of a block
   },
   keymaps = {
     open = "<leader>jo",
@@ -188,8 +189,8 @@ require("render-markdown").setup({
 ### Outputs in the buffer
 
 With `output.enable`, each code cell's outputs show under its last non-blank
-line as virtual lines behind a `│` gutter: saved outputs as soon as the notebook
-opens, new ones while a cell runs (see
+line as virtual lines behind a `gutter`, `│ ` by default: saved outputs as soon
+as the notebook opens, new ones while a cell runs (see
 [Outputs of a running cell](#outputs-of-a-running-cell)). No session is needed
 to see saved ones, and the buffer text and the saved file never change.
 
