@@ -358,12 +358,18 @@ class TestRenderHelpers(unittest.TestCase):
     def test_live_script_carries_csp_nonce(self):
         cells = [{"cell_type": "code", "source": "x", "status": "busy"}]
         live = render.render_document(cells, title="t", token="tok", nonce="n0nce")
-        scripts = 2 if render._sync_js() else 1
+        scripts = 1 + bool(render._sync_js()) + bool(render._frames_js())
         self.assertEqual(live.count('<script nonce="n0nce">'), scripts)
         self.assertEqual(live.count("<script"), scripts)
         self.assertIn('data-kind="interrupt"', live)
         exported = render.render_document(cells, title="t", export=True, nonce="n0nce")
         self.assertNotIn("n0nce", exported)
+
+    def test_live_page_inlines_frames_layer(self):
+        live = render.render_document([], title="t", token="tok", nonce="n0nce")
+        self.assertIn("moveBefore", live)
+        self.assertNotIn("{{FRAMES_JS}}", live)
+        self.assertNotIn("moveBefore", render.render_document([], title="t", export=True))
 
     def test_page_html_script_under_2kb(self):
         page_path = os.path.join(

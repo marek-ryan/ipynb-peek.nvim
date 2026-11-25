@@ -25,7 +25,9 @@ class SyncLayerTests(unittest.TestCase):
         self.assertNotIn(".on{", exported)
 
     def test_page_without_the_layer_keeps_the_core_script_only(self):
-        with mock.patch.object(render, "_sync_js", return_value=""):
+        with mock.patch.object(render, "_sync_js", return_value=""), mock.patch.object(
+            render, "_frames_js", return_value=""
+        ):
             live = render.render_document(CELLS, title="t", token="tok", nonce="n0nce")
         self.assertEqual(live.count("<script"), 1)
         self.assertEqual(live.count('<script nonce="n0nce">'), 1)

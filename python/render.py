@@ -33,6 +33,7 @@ except Exception:
 
 _TEMPLATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "page.html")
 _SYNC_JS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sync.js")
+_FRAMES_JS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "frames.js")
 _BASE64_RE = re.compile(r"^[A-Za-z0-9+/=]+$")
 
 
@@ -1179,6 +1180,15 @@ def _sync_js() -> str:
         return ""
 
 
+def _frames_js() -> str:
+    """Keeps local app frames alive across re-renders, inlined into the live page."""
+    try:
+        with open(_FRAMES_JS_PATH, "r", encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
 def render_document(
     cells: list[dict[str, Any]],
     stale_map: dict[int, dict[str, Any]] | None = None,
@@ -1228,6 +1238,8 @@ def render_document(
         doc = doc.replace("{{TOKEN_JSON}}", json.dumps(token))
         sync_js = _sync_js()
         doc = doc.replace("{{SYNC_JS}}", f"<script>{sync_js}</script>" if sync_js else "")
+        frames_js = _frames_js()
+        doc = doc.replace("{{FRAMES_JS}}", f"<script>{frames_js}</script>" if frames_js else "")
         if nonce:
             doc = doc.replace("<script>", f'<script nonce="{html.escape(nonce)}">')
 
