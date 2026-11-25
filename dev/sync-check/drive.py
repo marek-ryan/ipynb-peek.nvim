@@ -6,8 +6,8 @@ IPYNB_PEEK_PYTHON: kernel/server python (needs jupyter_client, ipykernel; matplo
 SYNC_CHECK_DIR: work dir (default: a fresh temp dir). CHROMIUM: browser binary (default: chromium).
 IPYNB_PEEK_ROOT: plugin checkout to test (default: this one). SYNC_CHECK_LINE_SYNC=0: cell-level sync
 (run the reader phase only). Exits 1 when a check fails.
-Phases: positions typings kernel motions reload present reader follow steady modes click.
-The last four drive the page as a reader (wheel, clicks) and check that nvim follows.
+Phases: positions typings kernel motions reload present reader follow steady modes click bands refused.
+The last six drive the page as a reader (wheel, clicks) and check that nvim follows.
 """
 import base64
 import json
@@ -694,6 +694,83 @@ try:
         out("wheel after clicks", res)
         check(res["page_moved_px"] > 100 and res["posts"] and res["nvim_moved"], "wheel after clicks: nvim did not follow")
 
+    # Code line below `frac` of the page height under the bar: [left, top, bottom, text, bar, innerHeight].
+    LINE_BELOW = """(()=>{const bar=document.querySelector('header.bar').getBoundingClientRect().bottom,y=bar+%f*(innerHeight-bar);
+        const e=[...document.querySelectorAll('#notebook .ln')].find(e=>e.getBoundingClientRect().top>y&&e.textContent.trim());
+        const r=e.getBoundingClientRect();return [r.left,r.top,r.bottom,e.textContent,bar,innerHeight]})()"""
+
+    def nudge(label, rho):
+        # a small wheel after a click moves nvim a line or two down, from the clicked height
+        time.sleep(0.4)
+        prev, y0 = nvs(), js("scrollY")
+        cdp("Input.dispatchMouseEvent", type="mouseWheel", x=600, y=500, deltaX=0, deltaY=20)
+        time.sleep(0.6)
+        st = nvs()
+        step = follows(st, rho)
+        step.update({"page_moved_px": round(js("scrollY") - y0, 1), "lines_moved": st[0] - prev[0],
+                     "winline_change": st[2] - prev[2]})
+        check(step["page_moved_px"] > 5, f"{label}: the page did not scroll")
+        check(0 <= step["lines_moved"] <= 2, f"{label}: nvim moved {step['lines_moved']} lines on a 20 px wheel")
+        check(step["ok"], f"{label}: nvim line is not the line at the click height")
+        return step
+
+    def bands():
+        # clicks where scrolloff keeps nvim's cursor off the clicked height, then a re-render
+        decorate()
+        for frac, rerender in ((0.06, False), (0.06, True), (0.28, True), (0.9, False), (0.9, True)):
+            label = f"band click {frac}{', re-render' if rerender else ''}"
+            time.sleep(1.2)
+            move("bands setup", f"{ln('def step_06(x)')}Gzz", record=False)
+            time.sleep(1.1)
+            r = js(LINE_BELOW % frac)
+            reset_counts()
+            x, y = r[0] + 10, (r[1] + r[2]) / 2
+            click_at(x, y)
+            time.sleep(0.5)
+            c = nvs()
+            rho = (y - r[4]) / (r[5] - r[4])
+            res = {"click_ratio": round(rho, 3), "line": c[0], "winline": c[2], "click_winline": int(rho * c[3]) + 1}
+            check(nv.eval("getline('.')") == r[3], f"{label}: nvim is not on the clicked line")
+            if rerender:
+                # the same repin a streamed output, a cell re-render or an image load runs
+                y0 = js("scrollY")
+                js("(()=>{const i=document.createElement('i'),nb=document.getElementById('notebook');"
+                   "nb.append(i);i.remove();dispatchEvent(new Event('resize'))})()")
+                time.sleep(0.5)
+                res["rerender_page_moved_px"] = round(js("scrollY") - y0, 1)
+                check(abs(res["rerender_page_moved_px"]) <= 1, f"{label}: the re-render moved the page off the click")
+            res["wheel"] = nudge(label, rho)
+            res.update(counts())
+            out(label, res)
+            check(res["page_cursor_unflagged"] == 0 and res["nvim_sent_unflagged"] == 0, f"{label}: unflagged echo")
+
+    def refused():
+        # a click nvim refuses (insert mode) leaves the probe at the cursor's height, through Esc
+        decorate()
+        for frac in (0.25, 0.75):
+            label = f"refused click {frac}"
+            time.sleep(1.2)
+            move("refused setup", f"{ln('def step_06(x)')}Gzz", record=False)
+            time.sleep(1.1)
+            before = nvs()
+            rho = (before[2] - 0.5) / before[3]
+            r = js(LINE_BELOW % frac)
+            nv.input("i")
+            time.sleep(0.2)
+            mode = nv.api.get_mode()["mode"]
+            reset_counts()
+            click_at(r[0] + 10, (r[1] + r[2]) / 2)
+            time.sleep(0.5)
+            clicked = nvs()
+            nv.input("<Esc>")
+            time.sleep(1.3)
+            res = {"mode_at_click": mode, "before": before[:3], "after_click": clicked[:3], "posts": counts()["posts"]}
+            check(mode == "i", f"{label}: nvim was not in insert mode")
+            check(clicked[:2] == before[:2], f"{label}: nvim moved in insert mode")
+            res["wheel"] = nudge(label, rho)
+            check(abs(res["wheel"]["winline_change"]) <= 1, f"{label}: nvim's cursor jumped to the click height")
+            out(label, res)
+
     def steady():
         decorate()
         move("steady setup", "gg", record=False)
@@ -774,7 +851,8 @@ try:
 
     if not LINE_SYNC:
         ONLY = {"reader"}
-    for fn in (positions, typings, kernel, motions, reload, present, reader, drain_posts, follow, steady, modes, click):
+    for fn in (positions, typings, kernel, motions, reload, present, reader, drain_posts, follow, steady, modes, click, bands,
+               refused):
         if ONLY and fn.__name__ not in ONLY:
             continue
         if fn is drain_posts:
