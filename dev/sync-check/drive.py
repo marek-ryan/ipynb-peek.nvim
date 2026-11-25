@@ -270,7 +270,6 @@ try:
     ws = connect(pages[0]["webSocketDebuggerUrl"], max_size=None, legacy=True)
     for domain in ("Page", "Runtime", "Log"):
         cdp(f"{domain}.enable")
-    cdp("Input.setInterceptDrags", enabled=True)
     cdp("Page.navigate", url=url)
     for _ in range(80):
         if js("document.querySelectorAll('#notebook>.cell').length") == len(cells):
@@ -578,11 +577,14 @@ try:
             check(res["page_cursor_unflagged"] == 0 and res["nvim_sent_unflagged"] == 0, f"follow {dy}: unflagged echo")
 
     def click_at(x, y, release_at=None):
-        cdp("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1)
+        cdp("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", buttons=1, clickCount=1)
         if release_at:
-            cdp("Input.dispatchMouseEvent", type="mouseMoved", x=release_at[0], y=release_at[1], button="left", buttons=1)
+            # a drag in steps leaves a selection behind, one jump does not
+            for k in range(1, 6):
+                cdp("Input.dispatchMouseEvent", type="mouseMoved", x=x + (release_at[0] - x) * k / 5,
+                    y=y + (release_at[1] - y) * k / 5, button="left", buttons=1)
             x, y = release_at
-        cdp("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
+        cdp("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", buttons=0, clickCount=1)
 
     def click():
         decorate()
@@ -617,11 +619,47 @@ try:
             check(st[0] == want, f"click {label}: nvim at {st[0]}, wanted {want}")
             check(abs(res["page_moved_px"]) <= 1, f"click {label}: the page scrolled after the click")
             check(res["page_cursor_unflagged"] == 0, f"click {label}: unflagged echo")
+        # after a click high in the page, a small scroll keeps the clicked line under the cursor
+        move("click setup", f"{ln('def step_06(x)')}Gzz", record=False)
+        time.sleep(1.1)
+        r = js("""(()=>{const bar=document.querySelector('header.bar').getBoundingClientRect().bottom,y=bar+.25*(innerHeight-bar);
+            const e=[...document.querySelectorAll('#notebook>#cell-1 .ln')].find(e=>e.getBoundingClientRect().top>y&&e.textContent.trim());
+            const r=e.getBoundingClientRect();return [r.left,r.top,r.bottom,e.textContent,bar,innerHeight]})()""")
+        reset_counts()
+        x, y = r[0] + 10, (r[1] + r[2]) / 2
+        click_at(x, y)
+        time.sleep(0.5)
+        clicked = nvs()
+        rho = (y - r[4]) / (r[5] - r[4])
+        res = {"line": clicked[0], "text_ok": nv.eval("getline('.')") == r[3], "winline": clicked[2],
+               "click_ratio": round(rho, 3)}
+        check(res["text_ok"], "click then scroll: nvim is not on the clicked line")
+        for how, dy in (("wheel", 20), ("script", 12)):
+            time.sleep(0.4)
+            y0, prev = js("scrollY"), nvs()[0]
+            if how == "wheel":
+                cdp("Input.dispatchMouseEvent", type="mouseWheel", x=600, y=500, deltaX=0, deltaY=dy)
+            else:
+                js(f"scrollBy(0, {dy})")
+            time.sleep(0.6)
+            st = nvs()
+            how = f"{how} {dy}px"
+            step = follows(st, rho)
+            step.update({"page_moved_px": round(js("scrollY") - y0, 1), "lines_moved": st[0] - prev})
+            res[how] = step
+            check(step["page_moved_px"] > 5, f"click then {how}: the page did not scroll")
+            check(abs(step["lines_moved"]) <= 2, f"click then {how}: nvim moved {step['lines_moved']} lines")
+            check(step["ok"], f"click then {how}: nvim line is not the line at the click height")
+        res.update(counts())
+        out("click then scroll", res)
+        time.sleep(1.1)  # past the page's hands-off from those scrolls
+        # the plot is a link to the image: opening it would send this tab to the background
+        js("addEventListener('click',e=>e.target.closest('a[href]')&&e.preventDefault(),true)")
         for label, sel, txt, drag, setup in [
-                ("plot output", "#cell-2 .cell-outputs img", "", None, ln("print('plotted')")),
-                ("text selection drag", "#cell-3 p", "tok36", 200, ln("tok36")),
-                ("cell header", "#cell-1 .cell-header", "#2", None, starts[1] + 2)]:
-            move("click setup", f"{setup}Gzz", record=False)
+                ("plot output", "#cell-2 .cell-outputs img", "", None, f"{ln('print(\'plotted\')')}Gzt"),
+                ("text selection drag", "#cell-3 p", "tok36", 200, f"{ln('tok36')}Gzz"),
+                ("cell header", "#cell-1 .cell-header", "#2", None, f"{starts[1] + 2}Gzz")]:
+            move("click setup", setup, record=False)
             time.sleep(0.4)
             r = js(find % (json.dumps(sel), json.dumps(txt)))
             if r is None:
@@ -629,21 +667,24 @@ try:
                 continue
             before = nvs()
             reset_counts()
-            x, y = r[0] + 20, (r[2] + r[3]) / 2
+            # a drag from the first text line, a click on the visible top of tall boxes
+            x, y = (r[0] + 5, r[2] + 8) if drag else (r[0] + 20, min((r[2] + r[3]) / 2, r[2] + 30))
+            under = js(f"(document.elementFromPoint({x},{y})||{{}}).tagName||''")
+            check(under, f"click {label}: pressed outside the page")
             click_at(x, y, (x + drag, y) if drag else None)
             time.sleep(0.5)
             after = nvs()
             posts = counts()["posts"]
-            out(f"click {label}", {"before": before[0], "after": after[0], "posts": posts})
+            selected = js("getSelection().toString()")
+            out(f"click {label}", {"before": before[0], "after": after[0], "posts": posts, "selected": selected, "under": under,
+                                    "box": [round(v) for v in r], "vh": js("innerHeight")})
             if label == "cell header":
                 check(after[0] == starts[1], f"click {label}: nvim at {after[0]}, wanted the marker {starts[1]}")
-            elif drag:
-                # reported only: a CDP drag is not shown to leave a selection behind yet
-                pass
             else:
                 check(after[0] == before[0] and not posts, f"click {label}: the page asked nvim to move")
+            if drag:
+                check(len(selected) > 3, f"click {label}: the drag left no selection")
         js("getSelection().removeAllRanges()")
-        # reported only: after these clicks headless chromium has not been seen to scroll on a wheel
         time.sleep(1.1)
         before, y0 = nvs(), js("scrollY")
         reset_counts()
@@ -651,6 +692,7 @@ try:
         time.sleep(0.8)
         res = {"page_moved_px": round(js("scrollY") - y0), "posts": counts()["posts"], "nvim_moved": nvs()[:2] != before[:2]}
         out("wheel after clicks", res)
+        check(res["page_moved_px"] > 100 and res["posts"] and res["nvim_moved"], "wheel after clicks: nvim did not follow")
 
     def steady():
         decorate()
