@@ -18,7 +18,7 @@ class SyncLayerTests(unittest.TestCase):
         live = render.render_document(CELLS, title="t", token="tok", nonce="n0nce")
         self.assertIn(f'<script nonce="n0nce">{layer}</script>', live)
         self.assertIn("self.Y", layer)
-        for action in ('"scroll"', '"click"'):
+        for action in ('"scroll"', '"click"', '"focus"', '"dblclick"'):
             self.assertIn(action, layer)
         exported = render.render_document(CELLS, title="t", export=True)
         self.assertNotIn("self.Y", exported)

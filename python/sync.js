@@ -2,7 +2,8 @@
 // interpolates inside and between anchors, glides instead of jumping, keeps
 // hands off for a moment after the reader scrolls and marks the cursor line.
 // With line_sync = "both" the reader's own scrolls and clicks move the editor
-// cursor back. Without this file the page falls back to its built-in scroll.
+// cursor back. A double click asks the editor to take focus at that line under
+// any setting. Without this file the page falls back to its built-in scroll.
 (() => {
   const nb = document.getElementById("notebook");
   const bar = document.querySelector("header.bar");
@@ -16,6 +17,8 @@
   // window, kept through a scroll so the probe does not drift with the echoes; tap: the
   // height of a click nvim has not taken yet
   let follow = false, rho = .5, tap = null, input = 0, shifted = 0, sent = "", busy = false, again = false, timer = 0, sentAt = 0;
+  // where the last press landed, to tell a double click from a double-click drag
+  let down = [0, 0];
 
   // a code line's highlight spans the code box, an empty line included
   document.head.append(Object.assign(document.createElement("style"), {
@@ -185,7 +188,7 @@
   addEventListener("resize", repin);
   addEventListener("wheel", () => { touch(); hold(); }, { passive: true });
   addEventListener("touchmove", () => { touch(); hold(); }, { passive: true });
-  addEventListener("pointerdown", touch, { passive: true });
+  addEventListener("pointerdown", e => { touch(); down = [e.clientX, e.clientY]; }, { passive: true });
   addEventListener("keydown", e => /^(Arrow|Page|Home|End| $)/.test(e.key) && (touch(), hold()));
   addEventListener("scroll", () => {
     if (Math.abs(scrollY - own) < 2) return;
@@ -203,12 +206,31 @@
   // A click on a code line or markdown block puts the cursor there, at the height
   // it was clicked, and once nvim confirms it the next scroll probes from that height.
   // Links, buttons, outputs and selections keep the cursor; a double click moves it once.
+  const skip = "a,button,input,select,textarea,summary,label";
   nb.addEventListener("click", e => {
     if (!follow || e.button || e.detail > 1 || !getSelection().isCollapsed) return;
-    if (e.target.closest("a,button,input,select,textarea,summary,label,.cell-outputs")) return;
+    if (e.target.closest(skip + ",.cell-outputs")) return;
     const hit = at(e.clientY), top = head();
     if (!hit || !hit.c.contains(e.target)) return;
     tap = Math.min(1, Math.max(0, (e.clientY - top) / (innerHeight - top)));
     post(ask("click", hit, tap)).catch(() => {});
+  });
+
+  // A double click on the same targets, or on an output for its cell's first code
+  // line, moves the cursor like a click and asks the editor to take focus there.
+  // Its first click has already moved the cursor in mode both, so nvim stays put.
+  nb.addEventListener("dblclick", e => {
+    if (e.button || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 || e.target.closest(skip)) return;
+    let hit = at(e.clientY), y = e.clientY;
+    if (!hit || !hit.c.contains(e.target)) return;
+    if (e.target.closest(".cell-outputs")) {
+      const a = hit.c.querySelector("[data-l]");
+      hit = { c: hit.c, line: 1 };
+      if (a && a.getClientRects().length) { const r = a.getBoundingClientRect(); y = r.top + r.height / 2; }
+    }
+    getSelection().removeAllRanges();
+    const top = head();
+    tap = Math.min(1, Math.max(0, (y - top) / (innerHeight - top)));
+    post(ask("focus", hit, tap)).catch(() => {});
   });
 })();

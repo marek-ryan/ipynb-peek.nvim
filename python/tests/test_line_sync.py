@@ -229,6 +229,20 @@ class PreviewLineActionTests(unittest.TestCase):
             ],
         )
 
+    def test_a_double_click_asks_for_focus(self):
+        ok = self.session.handle_browser_action(
+            {"action": "focus", "index": 2, "line": 1, "ratio": 0.4, "tail": 0.5}
+        )
+        self.assertEqual(ok, {"ok": True})
+        self.assertEqual(
+            self.events,
+            [{"type": "preview_line", "source": "focus", "index": 2, "line": 1, "ratio": 0.4,
+              "tail": 0.5}],
+        )
+        bad = self.session.handle_browser_action({"action": "focus", "index": 2, "ratio": 0.4})
+        self.assertFalse(bad["ok"])
+        self.assertEqual(len(self.events), 1)
+
     def test_invalid_positions_are_rejected(self):
         for bad in (
             {"index": -1, "line": 0, "ratio": 0.5},

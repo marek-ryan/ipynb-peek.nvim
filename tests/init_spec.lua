@@ -457,6 +457,131 @@ describe("M.open / M.close regressions", function()
     assert.are.equal(bufnr, vim.api.nvim_get_current_buf())
   end)
 
+  describe("a double click in the preview", function()
+    local events, au
+
+    local function long_notebook()
+      local lines = { "# %%" }
+      for k = 1, 60 do
+        lines[#lines + 1] = "v" .. k .. " = " .. k
+      end
+      local bufnr = make_buffer(lines, vim.fn.tempname() .. ".ipynb")
+      M.open()
+      last_start_opts.on_ready()
+      requests = {}
+      return bufnr
+    end
+
+    local function focus(line, extra)
+      last_start_opts.on_event(vim.tbl_extend("force", {
+        type = "preview_line",
+        source = "focus",
+        index = 0,
+        line = line,
+        ratio = 0.5,
+      }, extra or {}))
+    end
+
+    before_each(function()
+      events = {}
+      au = vim.api.nvim_create_autocmd("User", {
+        pattern = "IpynbPeekFocus",
+        callback = function(ev)
+          table.insert(events, ev.data)
+        end,
+      })
+    end)
+
+    after_each(function()
+      vim.api.nvim_del_autocmd(au)
+      M.config.line_sync = "both"
+      vim.cmd("silent! only")
+      vim.cmd("silent! tabonly")
+    end)
+
+    it("brings the notebook window up at the line under every line_sync", function()
+      local bufnr = long_notebook()
+      local nb_win = vim.api.nvim_get_current_win()
+      vim.cmd("vsplit")
+      vim.cmd("enew")
+      local other_win = vim.api.nvim_get_current_win()
+
+      for k, mode in ipairs({ "off", "forward", "both" }) do
+        M.set_sync(mode)
+        vim.api.nvim_set_current_win(other_win)
+        requests = {}
+        focus(10 * k)
+        assert.are.equal(nb_win, vim.api.nvim_get_current_win())
+        assert.are.equal(10 * k + 1, vim.api.nvim_win_get_cursor(nb_win)[1])
+        assert.are.same({ bufnr = bufnr, cell = 1, line = 10 * k + 1 }, events[k])
+        -- the page hears it as a click, so it does not scroll back at the reader
+        assert.are.equal(1, #requests)
+        assert.are.equal("click", requests[1].fields.from)
+      end
+      -- placed at the clicked height, as a click would
+      assert.are.equal(math.floor(0.5 * vim.api.nvim_win_get_height(nb_win)) + 1, vim.fn.winline())
+    end)
+
+    it("switches to the tabpage that shows the notebook, or shows it here", function()
+      local bufnr = long_notebook()
+      local nb_win = vim.api.nvim_get_current_win()
+      vim.cmd("tabnew")
+      focus(5)
+      assert.are.equal(nb_win, vim.api.nvim_get_current_win())
+      assert.are.equal(6, vim.api.nvim_win_get_cursor(0)[1])
+
+      vim.cmd("enew")
+      assert.are.equal(-1, vim.fn.bufwinid(bufnr))
+      focus(7)
+      assert.are.equal(bufnr, vim.api.nvim_get_current_buf())
+      assert.are.equal(8, vim.api.nvim_win_get_cursor(0)[1])
+      assert.are.equal(2, #events)
+    end)
+
+    it("ends an insert begun in another buffer and leaves the command line alone", function()
+      long_notebook()
+      local nb_win = vim.api.nvim_get_current_win()
+      vim.cmd("vsplit")
+      vim.cmd("enew")
+      local other_win = vim.api.nvim_get_current_win()
+      local get_mode, stops = vim.api.nvim_get_mode, 0
+      vim.cmd.stopinsert = function()
+        stops = stops + 1
+      end
+      local mode = "i"
+      vim.api.nvim_get_mode = function()
+        return { mode = mode, blocking = false }
+      end
+
+      focus(20)
+      assert.are.equal(1, stops)
+      assert.are.equal(nb_win, vim.api.nvim_get_current_win())
+      -- an insert in the notebook itself carries on at the new line
+      focus(25)
+      assert.are.equal(1, stops)
+      assert.are.equal(26, vim.api.nvim_win_get_cursor(nb_win)[1])
+
+      mode = "c"
+      vim.api.nvim_set_current_win(other_win)
+      requests = {}
+      focus(30)
+      vim.api.nvim_get_mode = get_mode
+      vim.cmd.stopinsert = nil
+      assert.are.equal(other_win, vim.api.nvim_get_current_win())
+      assert.are.equal(26, vim.api.nvim_win_get_cursor(nb_win)[1])
+      assert.are.equal(0, #requests)
+      -- the terminal still comes up to show the prompt
+      assert.are.same({ cell = 1, line = 31 }, { cell = events[3].cell, line = events[3].line })
+    end)
+
+    it("ignores a cell that is not there", function()
+      long_notebook()
+      focus(1, { index = 4 })
+      assert.are.equal(0, #events)
+      assert.are.equal(0, #requests)
+    end)
+  end)
+
   it("flushes sync_now before dag_query in run_affected, run_slice, deps, audit", function()
     local lines = { "# %%", "a = 1", "# %%", "b = 2", "# %%", "c = a + 3" }
     make_buffer(lines, vim.fn.tempname() .. ".ipynb")

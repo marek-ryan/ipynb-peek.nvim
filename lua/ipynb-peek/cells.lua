@@ -150,13 +150,12 @@ function M.line_in_cell(parsed, line)
   return index, line - cell.start_line, cell.end_line - cell.start_line
 end
 
---- Moves the cursor of `win` to line `line` of cell `cell_index` (0 is the marker)
---- and scrolls so it sits at `ratio` of the window height, as near as wrapping,
---- virtual lines and 'scrolloff' allow. With `tail` (0..1) the target lies that far
---- into the cell's lines from `line` on. Returns the buffer row, or nil.
-function M.place_line(win, bufnr, cell_index, line, tail, ratio)
-  local cell = M.parse(bufnr)[cell_index + 1]
-  if not cell or type(line) ~= "number" or type(ratio) ~= "number" then
+--- Buffer row of line `line` of cell `cell_index` (0 is the marker), clamped to the
+--- cell. With `tail` (0..1) the target lies that far into the cell's lines from
+--- `line` on. Returns nil for a cell or line that is not there.
+function M.line_row(bufnr, cell_index, line, tail)
+  local cell = type(cell_index) == "number" and M.parse(bufnr)[cell_index + 1]
+  if not cell or type(line) ~= "number" then
     return nil
   end
   local lines = cell.end_line - cell.start_line
@@ -165,7 +164,17 @@ function M.place_line(win, bufnr, cell_index, line, tail, ratio)
     offset = line + math.floor(tail * math.max(0, lines - line + 1))
   end
   local row = cell.start_line + math.max(0, math.min(offset, lines))
-  row = math.min(row, vim.api.nvim_buf_line_count(bufnr))
+  return math.min(row, vim.api.nvim_buf_line_count(bufnr))
+end
+
+--- Moves the cursor of `win` to the line_row() target and scrolls so it sits at
+--- `ratio` of the window height, as near as wrapping, virtual lines and 'scrolloff'
+--- allow. Returns the buffer row, or nil.
+function M.place_line(win, bufnr, cell_index, line, tail, ratio)
+  local row = M.line_row(bufnr, cell_index, line, tail)
+  if not row or type(ratio) ~= "number" then
+    return nil
+  end
   local height = vim.api.nvim_win_get_height(win)
   local want = math.max(1, math.min(height, math.floor(ratio * height) + 1))
   vim.api.nvim_win_call(win, function()
