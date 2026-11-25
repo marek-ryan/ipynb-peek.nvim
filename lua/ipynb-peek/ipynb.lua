@@ -379,27 +379,22 @@ local function match_stored(state, parsed, sources)
   return matched, used, pool, kept
 end
 
---- Pairs each parsed cell with the entry of `prev_cells` a save would take its
---- outputs and id from.
-function M.match_cells(parsed, sources, prev_cells)
-  return (reconcile_cells(parsed, sources, prev_cells, #prev_cells))
+--- For each parsed cell, the entry of `stored` a save takes its outputs and id
+--- from. `stored` is the notebook state or a mirror of it: `cells` and
+--- `detached` lists whose entries carry cell_type, source and dropped_at.
+function M.match_cells(stored, parsed, sources)
+  return (match_stored(stored, parsed, sources))
 end
 
 --- Rebuilds the stored cell list in buffer order, one entry per buffer cell, so
 --- an output report for buffer position i lands on the entry that cell saves
---- with. The third result is false when the list already matched the buffer.
-local function align_cells(state, parsed, sources)
+--- with. `create` makes the entry of a cell nothing matches. The third result
+--- is false when the list already matched the buffer.
+function M.align_cells(state, parsed, sources, create)
   local matched, used, pool, kept = match_stored(state, parsed, sources)
   local aligned, moved = {}, #parsed ~= #kept
   for i, cell in ipairs(parsed) do
-    local entry = matched[i]
-    if not entry then
-      entry = { cell_type = cell.cell_type, metadata = vim.empty_dict() }
-      if cell.cell_type == "code" then
-        entry.execution_count = vim.NIL
-        entry.outputs = {}
-      end
-    end
+    local entry = matched[i] or create(cell)
     moved = moved or entry ~= kept[i] or entry.source ~= sources[i]
     entry.source = sources[i]
     entry.dropped_at = nil
@@ -413,6 +408,15 @@ local function align_cells(state, parsed, sources)
     end
   end
   return aligned, detached, moved
+end
+
+local function blank_entry(cell)
+  local entry = { cell_type = cell.cell_type, metadata = vim.empty_dict() }
+  if cell.cell_type == "code" then
+    entry.execution_count = vim.NIL
+    entry.outputs = {}
+  end
+  return entry
 end
 
 local function build_nb_cell(cell, source, prev, used_ids)
@@ -584,7 +588,7 @@ function M.update_cell_outputs(bufnr, index, execution_count, outputs)
   for i, cell in ipairs(parsed) do
     sources[i] = cells.display_source_from_lines(lines, cell)
   end
-  local aligned, detached, moved = align_cells(state, parsed, sources)
+  local aligned, detached, moved = M.align_cells(state, parsed, sources, blank_entry)
   local entry = aligned[pos]
   local new_ec = execution_count ~= nil and execution_count or vim.NIL
   local new_outputs = normalize_outputs(outputs)
@@ -606,7 +610,7 @@ function M.update_cell_outputs(bufnr, index, execution_count, outputs)
   if changed and not vim.bo[bufnr].modified then
     vim.bo[bufnr].modified = true
   end
-  output.update(bufnr, pos, entry)
+  output.update(bufnr, parsed, sources, pos, entry)
 end
 
 function M.buffer_to_json(bufnr)
@@ -667,7 +671,7 @@ function M.read_buffer(bufnr, path)
   vim.bo[bufnr].filetype = "python"
   vim.bo[bufnr].modified = false
   cells.invalidate(bufnr)
-  output.attach(bufnr, state.cells)
+  output.attach(bufnr, state)
 end
 
 function M.write_buffer(bufnr, path)
@@ -687,7 +691,7 @@ function M.write_buffer(bufnr, path)
 
   local _, fresh_state = M.to_lines(nb)
   vim.b[bufnr].ipynb_state = fresh_state
-  output.resync(bufnr)
+  output.resync(bufnr, fresh_state.cells)
   vim.bo[bufnr].modified = false
   vim.api.nvim_exec_autocmds("BufWritePost", { buffer = bufnr, modeline = false })
 end

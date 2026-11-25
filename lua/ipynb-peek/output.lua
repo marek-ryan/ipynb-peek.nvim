@@ -585,19 +585,35 @@ local function new_entry(nb_cell, id)
     keys = {},
     cell_type = nb_cell.cell_type or "code",
     source = join(nb_cell.source),
+    dropped_at = nb_cell.dropped_at,
     parts = M.format_outputs(nb_cell.outputs),
   }
 end
 
---- Parsed cells of {bufnr} and, for each, the entry of {list} that a save
---- would take its outputs from.
-local function match(bufnr, list)
+local function new_entries(nb_cells)
+  local list = {}
+  for _, nb_cell in ipairs(type(nb_cells) == "table" and nb_cells or {}) do
+    if type(nb_cell) == "table" then
+      list[#list + 1] = new_entry(nb_cell)
+    end
+  end
+  return list
+end
+
+--- Every entry of {state}, the ones left out of the buffer included.
+local function all_entries(state)
+  return vim.list_extend(vim.list_extend({}, state.cells or {}), state.detached or {})
+end
+
+--- Parsed cells of {bufnr} and, for each, the entry of {stored} (the notebook
+--- state or its mirror here) that a save would take its outputs from.
+local function match(bufnr, stored)
   local parsed, lines = cells.snapshot(bufnr)
   local sources = {}
   for i, cell in ipairs(parsed) do
     sources[i] = cells.display_source_from_lines(lines, cell)
   end
-  return parsed, lines, require("ipynb-peek.ipynb").match_cells(parsed, sources, list), sources
+  return parsed, lines, require("ipynb-peek.ipynb").match_cells(stored, parsed, sources), sources
 end
 
 --- End of the cell's last non-blank line, or of its marker when the body is
@@ -619,7 +635,7 @@ local function draw(bufnr)
   end
   local width = text_width(bufnr, state.width)
   state.width = width
-  local parsed, lines, matched = match(bufnr, state.cells)
+  local parsed, lines, matched = match(bufnr, state)
   local running = session.is_active() and session.bufnr == bufnr
   local inline = opts.images == "inline"
   local shown, used = {}, {}
@@ -740,7 +756,7 @@ local function init()
   vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = image.clear })
   image.on_ready(function()
     for bufnr, state in pairs(buffers) do
-      for _, entry in ipairs(state.cells or {}) do
+      for _, entry in ipairs(all_entries(state)) do
         entry.width = nil
       end
       schedule(bufnr)
@@ -748,15 +764,16 @@ local function init()
   end)
 end
 
-local function enable(bufnr, nb_cells)
+--- The entries mirror the notebook state entry for entry, in its order and
+--- with its detached cells, so matching them to the buffer pairs each cell
+--- with the outputs a save would write for it.
+local function enable(bufnr, nb_state)
   init()
   local state = buffers[bufnr] or {}
   buffers[bufnr] = state
   state.enabled = true
-  state.cells = {}
-  for i, nb_cell in ipairs(type(nb_cells) == "table" and nb_cells or {}) do
-    state.cells[i] = new_entry(nb_cell)
-  end
+  state.cells = new_entries(nb_state.cells)
+  state.detached = new_entries(nb_state.detached)
   vim.api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
   vim.api.nvim_clear_autocmds({ group = group, buffer = bufnr })
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
@@ -782,6 +799,7 @@ local function disable(bufnr)
   stop_timer(state)
   state.enabled = false
   state.cells = nil
+  state.detached = nil
   image.release(bufnr)
   if vim.api.nvim_buf_is_valid(bufnr) then
     vim.api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
@@ -791,38 +809,43 @@ local function disable(bufnr)
   end
 end
 
-local function notebook_cells(bufnr)
+local function notebook_state(bufnr)
   if not vim.api.nvim_buf_is_loaded(bufnr) or not vim.api.nvim_buf_get_name(bufnr):match("%.ipynb$") then
     return nil
   end
   local state = vim.b[bufnr].ipynb_state
-  return type(state) == "table" and type(state.cells) == "table" and state.cells or nil
+  return type(state) == "table" and type(state.cells) == "table" and state or nil
 end
 
 function M.is_enabled(bufnr)
   return buffers[bufnr] ~= nil and buffers[bufnr].cells ~= nil
 end
 
---- Called when {bufnr} is read, with the cells of its fresh notebook state.
-function M.attach(bufnr, nb_cells)
+--- Called when {bufnr} is read, with its fresh notebook state.
+function M.attach(bufnr, nb_state)
   local state = buffers[bufnr]
   local on = opts.enable
   if state and state.enabled ~= nil then
     on = state.enabled
   end
   if on then
-    enable(bufnr, nb_cells)
+    enable(bufnr, nb_state)
   end
 end
 
---- Called when the notebook cell at 1-based {pos} got new outputs.
-function M.update(bufnr, pos, nb_cell)
+--- Called when a report gave the code cell at 1-based {pos} the outputs of
+--- {nb_cell}, after ipynb.lua put the stored cells in the order of {parsed}.
+--- The entries follow the same way.
+function M.update(bufnr, parsed, sources, pos, nb_cell)
   local state = buffers[bufnr]
   if not (state and state.cells) then
     return
   end
-  local old = state.cells[pos]
-  state.cells[pos] = new_entry(nb_cell, old and old.id)
+  local aligned, detached = require("ipynb-peek.ipynb").align_cells(state, parsed, sources, function(cell)
+    return new_entry({ cell_type = cell.cell_type })
+  end)
+  aligned[pos] = new_entry(nb_cell, aligned[pos].id)
+  state.cells, state.detached = aligned, detached
   draw(bufnr)
 end
 
@@ -832,21 +855,24 @@ function M.running_changed(bufnr)
   draw(bufnr)
 end
 
---- Called after a save, which renumbers the notebook cells in buffer order.
-function M.resync(bufnr)
+--- Called after a save with the cells of the fresh notebook state, one per
+--- buffer cell in buffer order; cells left out of the buffer are gone.
+function M.resync(bufnr, nb_cells)
   local state = buffers[bufnr]
   if not (state and state.cells) then
     return
   end
-  local parsed, _, matched, sources = match(bufnr, state.cells)
+  local parsed, _, matched, sources = match(bufnr, state)
   local list = {}
   for i, cell in ipairs(parsed) do
     local entry = matched[i] or new_entry({ cell_type = cell.cell_type })
+    local saved = type(nb_cells) == "table" and nb_cells[i]
     entry.cell_type = cell.cell_type
-    entry.source = sources[i]
+    entry.source = type(saved) == "table" and join(saved.source) or sources[i]
+    entry.dropped_at = nil
     list[i] = entry
   end
-  state.cells = list
+  state.cells, state.detached = list, {}
 end
 
 --- Turns the output block of {bufnr} "on", "off" or, with "toggle" or nil,
@@ -866,22 +892,22 @@ function M.set(bufnr, mode)
   if M.is_enabled(bufnr) then
     return
   end
-  local nb_cells = notebook_cells(bufnr)
-  if not nb_cells then
+  local nb_state = notebook_state(bufnr)
+  if not nb_state then
     vim.notify("[ipynb-peek] the current buffer is not an .ipynb notebook", vim.log.levels.WARN)
     return
   end
-  enable(bufnr, nb_cells)
+  enable(bufnr, nb_state)
 end
 
 --- Opens the full output of the code cell at {row} in a scratch split.
 function M.open(bufnr, row)
-  local list = M.is_enabled(bufnr) and buffers[bufnr].cells or notebook_cells(bufnr)
-  if not list then
+  local stored = M.is_enabled(bufnr) and buffers[bufnr] or notebook_state(bufnr)
+  if not stored then
     vim.notify("[ipynb-peek] the current buffer is not an .ipynb notebook", vim.log.levels.WARN)
     return
   end
-  local parsed, _, matched = match(bufnr, list)
+  local parsed, _, matched = match(bufnr, stored)
   local index, cell = cells.cell_index_at(parsed, row)
   if not cell or cell.cell_type ~= "code" then
     vim.notify("[ipynb-peek] cursor is not inside a code cell", vim.log.levels.WARN)
@@ -923,16 +949,16 @@ function M.setup(user_opts, open_key)
   opts = vim.tbl_extend("force", opts, user_opts or {})
   open_hint = open_key or ":IpynbPeekOutputOpen"
   for bufnr, state in pairs(buffers) do
-    for _, entry in ipairs(state.cells or {}) do
+    for _, entry in ipairs(all_entries(state)) do
       entry.width = nil
     end
     draw(bufnr)
   end
   if opts.enable then
     for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-      local nb_cells = buffers[bufnr] == nil and notebook_cells(bufnr)
-      if nb_cells then
-        enable(bufnr, nb_cells)
+      local nb_state = buffers[bufnr] == nil and notebook_state(bufnr)
+      if nb_state then
+        enable(bufnr, nb_state)
       end
     end
   end

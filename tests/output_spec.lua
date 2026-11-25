@@ -415,6 +415,59 @@ describe("output blocks in notebook buffers", function()
     assert.are.same({ [8] = { "│ z" } }, blocks(bufnr))
   end)
 
+  it("shows under each cell what a save writes for it after cells move between reports", function()
+    local bufnr, path = open_notebook(nb_cells)
+    local function under(text)
+      for row, line in ipairs(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)) do
+        if line == text then
+          return blocks(bufnr)[row - 1]
+        end
+      end
+    end
+
+    vim.api.nvim_buf_set_lines(bufnr, 3, 3, false, { "# %%", "new = 0", "" })
+    ipynb.update_cell_outputs(bufnr, 1, 5, { stream("fresh\n") })
+    assert.are.same({ "│ fresh" }, under("new = 0"))
+    assert.are.same({ "│ a" }, under("x = 1"))
+    assert.are.same({ "│ z" }, under("z"))
+
+    -- cut the first code cell; a report drops it from the stored list, the
+    -- paste above the last cell brings it back with its outputs
+    local cut = vim.api.nvim_buf_get_lines(bufnr, 6, 11, false)
+    vim.api.nvim_buf_set_lines(bufnr, 6, 11, false, {})
+    ipynb.update_cell_outputs(bufnr, 2, 6, { stream("y\n") })
+    assert.are.same({ "│ y" }, under("y = 2"))
+    assert.are.same({ "│ z" }, under("z"))
+    vim.api.nvim_buf_set_lines(bufnr, 9, 9, false, cut)
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
+    assert.is_true(vim.wait(1000, function()
+      return under("x = 1") ~= nil
+    end))
+    assert.are.same({ "│ a" }, under("x = 1"))
+
+    ipynb.write_buffer(bufnr, path)
+    local saved = vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
+    local got = {}
+    for _, cell in ipairs(saved.cells) do
+      local text = {}
+      for _, out in ipairs(cell.outputs or {}) do
+        text[#text + 1] = type(out.text) == "table" and table.concat(out.text) or out.text
+      end
+      got[#got + 1] = { cell.source[1], table.concat(text) }
+    end
+    assert.are.same({
+      { "# Title", "" },
+      { "new = 0", "fresh\n" },
+      { "y = 2", "y\n" },
+      { "print('a')\n", "a\n" },
+      { "z", "z\n" },
+    }, got)
+    assert.are.equal("c1", saved.cells[4].id)
+    assert.are.same({ "│ fresh" }, under("new = 0"))
+    assert.are.same({ "│ a" }, under("x = 1"))
+    assert.are.same({ "│ y" }, under("y = 2"))
+  end)
+
   it("re-wraps a block to the new width when the window is resized", function()
     nb_cells[2].outputs = { stream(string.rep("word ", 30) .. "\n") }
     local bufnr = open_notebook(nb_cells)
