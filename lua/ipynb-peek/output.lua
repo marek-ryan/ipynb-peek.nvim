@@ -3,6 +3,8 @@
 --- the notebook state ipynb.lua keeps; buffer text and the saved file are
 --- untouched.
 local cells = require("ipynb-peek.cells")
+local runtime = require("ipynb-peek.runtime")
+local session = require("ipynb-peek.session")
 local uv = vim.uv or vim.loop
 
 local M = {}
@@ -16,6 +18,17 @@ local REDRAW_DELAY_MS = 40
 local UTF8_CHAR = "[%z\1-\127\194-\244][\128-\191]*"
 local UTF8_AT = "^" .. UTF8_CHAR
 local IMAGE_ORDER = { "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml" }
+-- The full-output split starts with the notebook window's options.
+local READING_OPTIONS = {
+  colorcolumn = "",
+  signcolumn = "no",
+  foldcolumn = "0",
+  relativenumber = false,
+  list = false,
+  spell = false,
+  wrap = true,
+  linebreak = true,
+}
 
 local HL = {
   text = "IpynbPeekOutput",
@@ -196,6 +209,18 @@ local function is_default_repr(value)
   return text:match("^<[%w_.]+ object>$") ~= nil or text:match("^<[%w_.]+ object at 0x%x+>$") ~= nil
 end
 
+--- Whether {text} ends in the line {line}; IPython ends a traceback in
+--- "ename: evalue", with a bare ": " when the exception has no message.
+local function ends_with_line(text, line)
+  line = line:gsub("%s+$", "")
+  for _, last in ipairs({ line, line .. ":" }) do
+    if text == last or vim.endswith(text, "\n" .. last) then
+      return true
+    end
+  end
+  return false
+end
+
 local function pick(data)
   if data["text/markdown"] ~= nil then
     return "text/markdown"
@@ -238,7 +263,7 @@ function M.format_outputs(outputs)
     elseif otype == "error" then
       kind = "error"
       local ename, evalue = join(output.ename), join(output.evalue)
-      add_text(lines, evalue ~= "" and ename .. ": " .. evalue or ename, HL.error)
+      local header = evalue ~= "" and ename .. ": " .. evalue or ename
       local traceback = output.traceback
       if type(traceback) == "table" then
         local frames = {}
@@ -247,7 +272,11 @@ function M.format_outputs(outputs)
         end
         traceback = table.concat(frames, "\n")
       end
-      add_text(lines, join(traceback), HL.error)
+      traceback = join(traceback)
+      if not ends_with_line(strip_ansi(traceback):gsub("%s+$", ""), header) then
+        add_text(lines, header, HL.error)
+      end
+      add_text(lines, traceback, HL.error)
     elseif (otype == "execute_result" or otype == "display_data") and type(output.data) == "table" then
       local mime = pick(output.data)
       if mime == "text/markdown" then
@@ -403,17 +432,21 @@ end
 
 --- virt_lines for {parts} wrapped to {width}. Past {max_lines} rows the block
 --- keeps the first rows, or an error's last ones (where the error itself is),
---- and ends in a "... N more lines" row that names {hint}. Each part wraps
---- only the rows it could show, so output far over the cap stays cheap.
-function M.virt_lines(parts, width, max_lines, hint)
-  local wrapped, total, error_total = {}, 0, 0
+--- or with {follow} the last rows of the whole block, the end of output that
+--- is still coming in. A row naming {hint} stands where the rows left out are:
+--- "... N more lines" after kept rows, "... N earlier lines" above them. Each
+--- part wraps only the rows it could show, so output far over the cap stays
+--- cheap.
+function M.virt_lines(parts, width, max_lines, hint, follow)
+  local wrapped, from_end, sizes, total, end_total = {}, {}, {}, 0, 0
   for i, part in ipairs(parts) do
-    local collect = part.kind == "error" and tail_rows or head_rows
-    local rows, hidden = collect(part.lines, width, max_lines)
+    from_end[i] = follow == true or part.kind == "error"
+    local rows, hidden = (from_end[i] and tail_rows or head_rows)(part.lines, width, max_lines)
     wrapped[i] = rows
-    total = total + #rows + hidden
-    if part.kind == "error" then
-      error_total = error_total + #rows + hidden
+    sizes[i] = #rows + hidden
+    total = total + sizes[i]
+    if from_end[i] then
+      end_total = end_total + sizes[i]
     end
   end
   if total == 0 then
@@ -427,34 +460,53 @@ function M.virt_lines(parts, width, max_lines, hint)
     end
   else
     local budget = max_lines - 1
-    local other_total = total - error_total
-    local other_left = math.min(other_total, math.max(budget - error_total, math.floor(budget / 2)))
-    local error_left = math.min(error_total, budget - other_left)
-    for i, part in ipairs(parts) do
-      if part.kind ~= "error" then
-        take[i] = math.min(#wrapped[i], other_left)
-        other_left = other_left - take[i]
+    local start_total = total - end_total
+    local start_left = math.min(start_total, math.max(budget - end_total, math.floor(budget / 2)))
+    local end_left = math.min(end_total, budget - start_left)
+    for i = 1, #parts do
+      if not from_end[i] then
+        take[i] = math.min(#wrapped[i], start_left)
+        start_left = start_left - take[i]
       end
     end
     for i = #parts, 1, -1 do
-      if parts[i].kind == "error" then
-        take[i] = math.min(#wrapped[i], error_left)
-        error_left = error_left - take[i]
+      if from_end[i] then
+        take[i] = math.min(#wrapped[i], end_left)
+        end_left = end_left - take[i]
       end
     end
   end
 
-  local virt = {}
+  -- Rows left out follow the kept rows of a part read from the start and
+  -- precede those of a part read from the end. Adjacent ones make one gap;
+  -- with several gaps the row goes last.
+  local virt, gap, gaps = {}, nil, 0
+  local function leave_out(n)
+    if n > 0 and gap ~= #virt + 1 then
+      gap, gaps = #virt + 1, gaps + 1
+    end
+  end
   for i, rows in ipairs(wrapped) do
-    local from = parts[i].kind == "error" and #rows - take[i] + 1 or 1
-    for r = from, from + take[i] - 1 do
+    local first = 1
+    if from_end[i] then
+      leave_out(sizes[i] - take[i])
+      first = #rows - take[i] + 1
+    end
+    for r = first, first + take[i] - 1 do
       virt[#virt + 1] = chunks(rows[r])
+    end
+    if not from_end[i] then
+      leave_out(sizes[i] - take[i])
     end
   end
   local hidden = total - #virt
   if hidden > 0 then
-    local more = string.format("... %d more %s: %s", hidden, hidden == 1 and "line" or "lines", hint)
-    virt[#virt + 1] = { { GUTTER, HL.gutter }, { more, HL.more } }
+    if gaps > 1 then
+      gap = #virt + 1
+    end
+    local where = gap == 1 and #virt > 0 and "earlier" or "more"
+    local text = string.format("... %d %s %s: %s", hidden, where, hidden == 1 and "line" or "lines", hint)
+    table.insert(virt, gap, { { GUTTER, HL.gutter }, { text, HL.more } })
   end
   return virt
 end
@@ -528,13 +580,16 @@ local function draw(bufnr)
   local width = text_width(bufnr, state.width)
   state.width = width
   local parsed, lines, matched = match(bufnr, state.cells)
+  local running = session.is_active() and session.bufnr == bufnr
   local live = {}
   for i, cell in ipairs(parsed) do
     local entry = matched[i]
     if entry and cell.cell_type == "code" and #entry.parts > 0 then
-      if entry.width ~= width then
-        entry.virt = M.virt_lines(entry.parts, width, line_cap(), open_hint)
+      local follow = running and runtime.is_busy(i - 1)
+      if entry.width ~= width or entry.follow ~= follow then
+        entry.virt = M.virt_lines(entry.parts, width, line_cap(), open_hint, follow)
         entry.width = width
+        entry.follow = follow
         entry.dirty = true
       end
       local row, col = anchor(lines, cell)
@@ -695,6 +750,12 @@ function M.update(bufnr, pos, nb_cell)
   draw(bufnr)
 end
 
+--- Called when a cell of {bufnr} starts or stops running; while it runs, its
+--- block shows the end of its output.
+function M.running_changed(bufnr)
+  draw(bufnr)
+end
+
 --- Called after a save, which renumbers the notebook cells in buffer order.
 function M.resync(bufnr)
   local state = buffers[bufnr]
@@ -768,12 +829,15 @@ function M.open(bufnr, row)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, text)
   vim.bo[buf].modifiable = false
   vim.bo[buf].bufhidden = "wipe"
-  pcall(vim.api.nvim_buf_set_name, buf, string.format("ipynb-peek://cell-%d-output", index + 1))
+  pcall(vim.api.nvim_buf_set_name, buf, string.format("cell %d output", index + 1))
   if is_markdown then
     vim.bo[buf].filetype = "markdown"
   end
   local height = math.max(3, math.min(#text, math.floor(vim.o.lines / 2)))
-  vim.api.nvim_open_win(buf, true, { split = "below", win = 0, height = height })
+  local win = vim.api.nvim_open_win(buf, true, { split = "below", win = 0, height = height })
+  for option, value in pairs(READING_OPTIONS) do
+    vim.api.nvim_set_option_value(option, value, { scope = "local", win = win })
+  end
   vim.keymap.set("n", "q", "<cmd>close<cr>", { buffer = buf, nowait = true, desc = "Close output" })
   return buf
 end

@@ -83,8 +83,8 @@ M.config = {
   --- Images and HTML show as one-line stand-ins for the preview.
   output = {
     enable = false,
-    --- Rows an output block takes at most; longer output ends in a
-    --- "... N more lines" row and opens in full with :IpynbPeekOutputOpen.
+    --- Rows an output block takes at most; one "... N more lines" row stands
+    --- for the rest, which opens in full with :IpynbPeekOutputOpen.
     max_lines = 12,
   },
 }
@@ -938,9 +938,13 @@ local function handle_event(bufnr, decoded)
     refresh_all_statuses(bufnr)
     repaint_statuses_later(bufnr)
   elseif etype == "cell_status" and type(decoded.index) == "number" then
+    local was_busy = runtime.is_busy(decoded.index)
     runtime.set_cell(decoded)
     apply_cell_status(bufnr, decoded)
     repaint_statuses_later(bufnr)
+    if runtime.is_busy(decoded.index) ~= was_busy then
+      output.running_changed(bufnr)
+    end
     local waiter = run_all_waiters[decoded.index]
     if waiter and decoded.status == "idle" then
       run_all_waiters[decoded.index] = nil
@@ -950,6 +954,7 @@ local function handle_event(bufnr, decoded)
     runtime.set_all(decoded.cells)
     apply_cells_status(bufnr, decoded.cells)
     repaint_statuses_later(bufnr)
+    output.running_changed(bufnr)
   end
 end
 
@@ -1232,6 +1237,9 @@ function M.close()
   end
   cells.invalidate(bufnr)
   runtime.reset()
+  if bufnr then
+    output.running_changed(bufnr)
+  end
 end
 
 vim.api.nvim_create_user_command("IpynbPeekOpen", M.open, {})

@@ -509,6 +509,64 @@ describe("M.open / M.close regressions", function()
     assert.are.equal("audit", requests[2].fields.kind)
   end)
 
+  it("lets a cell's output block follow its output while the cell runs", function()
+    local ipynb = require("ipynb-peek.ipynb")
+    local output = require("ipynb-peek.output")
+    local ns = vim.api.nvim_create_namespace("ipynb-peek-output")
+    output.setup({ enable = true, max_lines = 4 }, "<leader>jv")
+    local path = vim.fn.tempname() .. ".ipynb"
+    local notebook = ipynb.encode_notebook({
+      nbformat = 4,
+      nbformat_minor = 5,
+      metadata = vim.empty_dict(),
+      cells = {
+        {
+          cell_type = "code",
+          metadata = vim.empty_dict(),
+          execution_count = vim.NIL,
+          outputs = {},
+          source = { "run()" },
+        },
+      },
+    })
+    vim.fn.writefile(vim.split(notebook, "\n", { plain = true }), path, "b")
+    local bufnr = make_buffer({}, path)
+    ipynb.read_buffer(bufnr, path)
+    local function rows()
+      local mark = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, { details = true })[1]
+      return vim.tbl_map(function(line)
+        return line[2][1]
+      end, mark[4].virt_lines)
+    end
+    local function outputs(n)
+      local text = {}
+      for i = 1, n do
+        text[i] = "line " .. i .. "\n"
+      end
+      last_start_opts.on_event({
+        type = "cell_outputs",
+        index = 0,
+        outputs = { { output_type = "stream", name = "stdout", text = text } },
+      })
+    end
+
+    M.open()
+    last_start_opts.on_ready()
+    last_start_opts.on_event({ type = "cell_status", index = 0, status = "busy" })
+    outputs(3)
+    assert.are.same({ "line 1", "line 2", "line 3" }, rows())
+    outputs(9)
+    assert.are.same({ "... 6 earlier lines: <leader>jv", "line 7", "line 8", "line 9" }, rows())
+    last_start_opts.on_event({ type = "cell_status", index = 0, status = "idle", execution_count = 1 })
+    assert.are.same({ "line 1", "line 2", "line 3", "... 6 more lines: <leader>jv" }, rows())
+
+    last_start_opts.on_event({ type = "cell_status", index = 0, status = "busy" })
+    assert.are.equal("line 9", rows()[4])
+    M.close()
+    assert.are.equal("line 1", rows()[1])
+    output.setup({ enable = false })
+  end)
+
   it("rejects a second notebook while one session is running", function()
     local first = make_buffer({ "# %%", "1" }, vim.fn.tempname() .. ".ipynb")
     M.open()

@@ -60,7 +60,7 @@ require("ipynb-peek").setup({
   },
   output = {
     enable = false,          -- cell outputs as virtual lines under code cells (see below)
-    max_lines = 12,          -- rows per output block; longer output ends in "... N more lines"
+    max_lines = 12,          -- rows per output block; one "... N more lines" row stands for the rest
   },
   keymaps = {
     open = "<leader>jo",
@@ -192,9 +192,10 @@ opens, new ones while a cell runs (see
 to see saved ones, and the buffer text and the saved file never change.
 
 - stdout is plain text, stderr is in `IpynbPeekOutputStderr`, and an error is
-  `ename: evalue` plus its traceback in `IpynbPeekOutputError`. ANSI colors are
-  stripped, and carriage returns and backspaces replay the way a terminal does,
-  so a progress bar shows its final state.
+  its traceback in `IpynbPeekOutputError`, led by `ename: evalue` when the
+  traceback does not already end in that line. ANSI colors are stripped, and
+  carriage returns and backspaces replay the way a terminal does, so a progress
+  bar shows its final state.
 - A rich output shows one representation: `text/markdown` (headings and code
   fences highlighted), then an image, then `text/plain`. An image is one line,
   `[image/png 640x480: open the preview]`, and HTML or another rich type is
@@ -203,11 +204,16 @@ to see saved ones, and the buffer text and the saved file never change.
 - Lines wrap at word boundaries to the window's text width and re-wrap when the
   window resizes. With the notebook in several windows, the current one sets
   the width, or the first one when the notebook is not current.
-- A block takes at most `max_lines` rows. Longer output keeps its first rows, or
-  an error its last rows, and ends in `... N more lines: <leader>jv`.
-  `:IpynbPeekOutputOpen` opens the whole output of the cell under the cursor in
-  a scratch split, as plain text (markdown filetype when all of it is markdown)
-  to read, search and yank; `q` closes it.
+- A block takes at most `max_lines` rows. Longer output keeps its first rows
+  and ends in `... N more lines: <leader>jv`; an error keeps its last rows,
+  under `... N earlier lines: <leader>jv`. While a cell runs, its block keeps
+  the last rows of all its output, so output that keeps coming stays in view,
+  and goes back to the first rows when the cell finishes.
+- `:IpynbPeekOutputOpen` opens the whole output of the cell under the cursor in
+  a scratch split named `cell N output`, as plain text (markdown filetype when
+  all of it is markdown) to read, search and yank. The split wraps at word
+  boundaries and has no sign, fold or color column and no relative numbers;
+  `q` closes it.
 - Blocks follow edits and settle at the cell's new last line after a short
   pause. A cell shows the outputs a save would write for it: matched by source
   and position, the way the save matches them.

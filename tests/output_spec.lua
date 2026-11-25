@@ -1,5 +1,7 @@
 local output = require("ipynb-peek.output")
 local ipynb = require("ipynb-peek.ipynb")
+local runtime = require("ipynb-peek.runtime")
+local session = require("ipynb-peek.session")
 
 local ns = vim.api.nvim_create_namespace("ipynb-peek-output")
 
@@ -158,18 +160,32 @@ describe("output.format_outputs", function()
     assert.are.same({ { "[image/png: open the preview]", "IpynbPeekOutputPlaceholder" } }, lines)
   end)
 
-  it("shows an error as ename: evalue and its traceback", function()
+  it("shows an error as its traceback, led by ename: evalue unless it ends in that", function()
+    local function error_output(ename, evalue, traceback)
+      return { output_type = "error", ename = ename, evalue = evalue, traceback = traceback }
+    end
     local parts = output.format_outputs({
-      {
-        output_type = "error",
-        ename = "ValueError",
-        evalue = "bad",
-        traceback = { "\27[0;31mTraceback\27[0m", "line 1\nline 2", "ValueError: bad" },
-      },
+      error_output(
+        "ValueError",
+        "bad",
+        { "\27[0;31mTraceback\27[0m", "line 1\nline 2", "\27[0;31mValueError\27[0m: bad" }
+      ),
     })
     assert.are.equal("error", parts[1].kind)
-    assert.are.same({ "ValueError: bad", "Traceback", "line 1", "line 2", "ValueError: bad" }, texts(parts))
-    assert.are.equal("IpynbPeekOutputError", parts[1].lines[2][2])
+    assert.are.same({ "Traceback", "line 1", "line 2", "ValueError: bad" }, texts(parts))
+    assert.are.equal("IpynbPeekOutputError", parts[1].lines[1][2])
+
+    assert.are.same({ "KeyError: 'x'" }, texts(output.format_outputs({ error_output("KeyError", "'x'", {}) })))
+    assert.are.same(
+      { "SyntaxError: invalid syntax (cell, line 1)", "  x =", "SyntaxError: invalid syntax" },
+      texts(output.format_outputs({
+        error_output("SyntaxError", "invalid syntax (cell, line 1)", { "  x =", "SyntaxError: invalid syntax" }),
+      }))
+    )
+    assert.are.same(
+      { "Traceback", "KeyboardInterrupt:" },
+      texts(output.format_outputs({ error_output("KeyboardInterrupt", "", { "Traceback", "KeyboardInterrupt: " }) }))
+    )
   end)
 end)
 
@@ -216,16 +232,51 @@ describe("output.virt_lines", function()
     assert.are.equal(3, #output.virt_lines({ numbered(3) }, 20, 3, "x"))
   end)
 
-  it("keeps the last rows of an error, and the start of what came before", function()
+  it("keeps the last rows of an error under a row counting the earlier ones", function()
+    local virt = output.virt_lines({ numbered(30, "error") }, 20, 5, "x")
+    assert.are.same(
+      { "│ ... 26 earlier lines: x", "│ 27", "│ 28", "│ 29", "│ 30" },
+      vim.tbl_map(row_text, virt)
+    )
+    assert.are.equal("IpynbPeekOutputMore", virt[1][2][2])
+  end)
+
+  it("keeps the start of what came before an error, the count between them", function()
     local virt = output.virt_lines({ numbered(2), numbered(30, "error") }, 20, 6, "x")
     assert.are.same(
-      { "│ 1", "│ 2", "│ 28", "│ 29", "│ 30", "│ ... 27 more lines: x" },
+      { "│ 1", "│ 2", "│ ... 27 more lines: x", "│ 28", "│ 29", "│ 30" },
       vim.tbl_map(row_text, virt)
     )
     virt = output.virt_lines({ numbered(30), numbered(30, "error") }, 20, 7, "x")
     assert.are.same(
-      { "│ 1", "│ 2", "│ 3", "│ 28", "│ 29", "│ 30", "│ ... 54 more lines: x" },
+      { "│ 1", "│ 2", "│ 3", "│ ... 54 more lines: x", "│ 28", "│ 29", "│ 30" },
       vim.tbl_map(row_text, virt)
+    )
+    virt = output.virt_lines({ numbered(30, "error"), numbered(30) }, 20, 7, "x")
+    assert.are.same(
+      { "│ 28", "│ 29", "│ 30", "│ 1", "│ 2", "│ 3", "│ ... 54 more lines: x" },
+      vim.tbl_map(row_text, virt)
+    )
+  end)
+
+  it("keeps the last rows of the whole block when following", function()
+    local virt = output.virt_lines({ numbered(3), numbered(30) }, 20, 5, "x", true)
+    assert.are.same(
+      { "│ ... 29 earlier lines: x", "│ 27", "│ 28", "│ 29", "│ 30" },
+      vim.tbl_map(row_text, virt)
+    )
+    virt = output.virt_lines({ numbered(30), numbered(2) }, 20, 5, "x", true)
+    assert.are.same(
+      { "│ ... 28 earlier lines: x", "│ 29", "│ 30", "│ 1", "│ 2" },
+      vim.tbl_map(row_text, virt)
+    )
+    assert.are.same(
+      { "│ 1", "│ 2", "│ 3" },
+      vim.tbl_map(row_text, output.virt_lines({ numbered(3) }, 20, 3, "x", true))
+    )
+    assert.are.same(
+      { "│ ... 2 more lines: x" },
+      vim.tbl_map(row_text, output.virt_lines({ numbered(2) }, 20, 1, "x", true))
     )
   end)
 
@@ -273,12 +324,22 @@ describe("output.virt_lines on output far over the cap", function()
     }
     local virt = output.virt_lines({ part }, 80, 5, "x")
     assert.are.equal(5, #virt)
-    for i = 1, 4 do
+    assert.is_truthy(row_text(virt[1]):match("^│ %.%.%. %d+ earlier lines: x$"))
+    for i = 2, 5 do
       assert.is_true(vim.api.nvim_strwidth(virt[i][2][1]) <= 80)
     end
-    assert.is_truthy(row_text(virt[4]):match("end$"))
-    assert.is_truthy(row_text(virt[5]):match("^│ %.%.%. %d+ more lines: x$"))
+    assert.is_truthy(row_text(virt[5]):match("end$"))
     assert.is_true(wrapped_rows < #real_wrap(message, 80) / 10)
+  end)
+
+  it("wraps only the end of long output when following", function()
+    local line = { string.rep("x", 80 * 1000), "IpynbPeekOutput" }
+    local tail = { string.rep("word ", 20000) .. "the end", "IpynbPeekOutput" }
+    local virt = output.virt_lines({ { lines = { line, tail } } }, 80, 5, "x", true)
+    assert.are.equal(5, #virt)
+    assert.is_truthy(row_text(virt[1]):match("^│ %.%.%. %d+ earlier lines: x$"))
+    assert.is_truthy(row_text(virt[5]):match("end$"))
+    assert.is_true(wrapped_rows < 1000)
   end)
 end)
 
@@ -297,6 +358,8 @@ describe("output blocks in notebook buffers", function()
 
   after_each(function()
     output.setup({ enable = false })
+    session._reset()
+    runtime.reset()
     vim.cmd("silent! %bwipeout!")
   end)
 
@@ -382,6 +445,39 @@ describe("output blocks in notebook buffers", function()
     end))
   end)
 
+  it("follows the end of a running cell's output, then shows its start", function()
+    local function counted(n)
+      local text = {}
+      for i = 1, n do
+        text[i] = i .. "\n"
+      end
+      return { stream(text) }
+    end
+    local bufnr = open_notebook(nb_cells)
+    local other = open_notebook(nb_cells)
+    vim.api.nvim_set_current_buf(bufnr)
+    session.activate(session.begin(bufnr))
+
+    runtime.set_cell({ index = 1, status = "busy" })
+    output.running_changed(bufnr)
+    ipynb.update_cell_outputs(bufnr, 1, nil, counted(5))
+    assert.are.same({ "│ 1", "│ 2", "│ 3", "│ 4", "│ 5" }, blocks(bufnr)[6])
+    for _, n in ipairs({ 14, 30 }) do
+      ipynb.update_cell_outputs(bufnr, 1, nil, counted(n))
+      local rows = blocks(bufnr)[6]
+      assert.are.equal(12, #rows)
+      assert.are.equal(string.format("│ ... %d earlier lines: <leader>jv", n - 11), rows[1])
+      assert.are.equal("│ " .. n, rows[12])
+    end
+    ipynb.update_cell_outputs(other, 1, nil, counted(30))
+    assert.are.equal("│ 1", blocks(other)[6][1])
+
+    runtime.set_cell({ index = 1, status = "idle" })
+    output.running_changed(bufnr)
+    local rows = blocks(bufnr)[6]
+    assert.are.same({ "│ 1", "│ 11", "│ ... 19 more lines: <leader>jv" }, { rows[1], rows[11], rows[12] })
+  end)
+
   it("toggles per buffer and reads the outputs back when turned on", function()
     local bufnr = open_notebook(nb_cells)
     output.set(bufnr, "off")
@@ -406,10 +502,21 @@ describe("output blocks in notebook buffers", function()
     local bufnr = open_notebook(nb_cells)
     local notebook_win = vim.api.nvim_get_current_win()
     assert.are.equal("│ ... 19 more lines: <leader>jv", blocks(bufnr)[6][12])
+    vim.wo[notebook_win].colorcolumn = "80"
+    vim.wo[notebook_win].signcolumn = "yes"
+    vim.wo[notebook_win].relativenumber = true
+    vim.wo[notebook_win].wrap = false
 
     vim.api.nvim_win_set_cursor(notebook_win, { 5, 0 })
     local scratch = output.open(bufnr, 5)
     assert.are.equal(scratch, vim.api.nvim_get_current_buf())
+    assert.are.equal("cell 2 output", vim.fn.expand("%:t"))
+    local wo = vim.wo[0]
+    assert.are.same(
+      { "", "no", "0", false, true, true },
+      { wo.colorcolumn, wo.signcolumn, wo.foldcolumn, wo.relativenumber, wo.wrap, wo.linebreak }
+    )
+    assert.are.same({ "80", "yes" }, { vim.wo[notebook_win].colorcolumn, vim.wo[notebook_win].signcolumn })
     assert.are.equal(30, vim.api.nvim_buf_line_count(scratch))
     assert.are.equal("line 30", vim.api.nvim_buf_get_lines(scratch, 29, 30, false)[1])
     assert.is_false(vim.bo[scratch].buflisted)
