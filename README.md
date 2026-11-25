@@ -167,7 +167,7 @@ require("render-markdown").setup({
 
 ### Scroll sync
 
-The preview follows the cursor line, not only its cell. The line (code) or block (markdown) under the cursor sits at the same height in the page as the cursor in the Neovim window, and it follows `<C-e>`/`<C-y>` and `zz`/`zt`/`zb` too. Markdown lines inside a paragraph map to the paragraph's first line.
+The preview follows the cursor line, not only its cell. The line (code) or block (markdown) under the cursor sits at the same height in the page as the cursor in the Neovim window, and it follows `<C-e>`/`<C-y>` and `zz`/`zt`/`zb` too. Markdown lines inside a paragraph map to the paragraph's first line. If you scroll the page yourself, edits leave it there until the cursor moves again.
 
 ## Commands & Motions
 
