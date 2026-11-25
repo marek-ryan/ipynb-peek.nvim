@@ -191,6 +191,53 @@ class CursorCommandTests(unittest.TestCase):
         self.session.cmd_cursor({"index": 1, "line": 3, "ratio": float("nan")})
         self.assertEqual(self.last_cursor(), {"index": 1})
 
+    def test_follow_flag_and_preview_echo_are_forwarded_but_not_replayed(self):
+        msg = {"index": 1, "line": 2, "lines": 4, "ratio": 0.5, "follow": True, "from": "preview"}
+        self.session.cmd_cursor(msg)
+        self.assertEqual(self.last_cursor(), {**msg})
+        self.assertNotIn("from", self.session.cursor)
+        self.assertTrue(self.session.cursor["follow"])
+        self.session.cmd_cursor({"index": 1, "line": 2, "ratio": 0.5, "follow": 1, "from": "x"})
+        self.assertEqual(self.last_cursor(), {"index": 1, "line": 2, "lines": 2, "ratio": 0.5})
+
+
+class PreviewLineActionTests(unittest.TestCase):
+    def setUp(self):
+        self.events = []
+        self.session = server.NotebookSession(emit_fn=self.events.append)
+
+    def tearDown(self):
+        self.session.close()
+
+    def test_scroll_and_click_reach_the_editor(self):
+        ok = self.session.handle_browser_action(
+            {"action": "scroll", "index": 3, "line": 5, "ratio": 0.25}
+        )
+        self.assertEqual(ok, {"ok": True})
+        self.session.handle_browser_action(
+            {"action": "click", "index": 0, "line": 2, "tail": 1.7, "ratio": -1}
+        )
+        self.assertEqual(
+            self.events,
+            [
+                {"type": "preview_line", "source": "scroll", "index": 3, "line": 5, "ratio": 0.25},
+                {"type": "preview_line", "source": "click", "index": 0, "line": 2, "ratio": 0.0,
+                 "tail": 1.0},
+            ],
+        )
+
+    def test_invalid_positions_are_rejected(self):
+        for bad in (
+            {"index": -1, "line": 0, "ratio": 0.5},
+            {"index": 0, "line": None, "ratio": 0.5},
+            {"index": 0, "line": 1, "ratio": float("inf")},
+            {"index": 0, "line": 1, "ratio": True},
+            {"index": "x", "line": 1, "ratio": 0.5},
+        ):
+            res = self.session.handle_browser_action({"action": "scroll", **bad})
+            self.assertFalse(res["ok"], bad)
+        self.assertEqual(self.events, [])
+
 
 if __name__ == "__main__":
     unittest.main()

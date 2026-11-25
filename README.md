@@ -42,7 +42,7 @@ require("ipynb-peek").setup({
   python = nil,              -- explicit Python binary path (defaults to python3 / python)
   debounce_ms = 60,
   cursor_debounce_ms = 50,   -- cursor and scroll position go out at most this often
-  line_sync = true,          -- false: the preview follows the cursor cell, not its line
+  line_sync = "both",        -- "forward": nvim moves the preview only; "off" (or false): cell, not line
   sync_debounce_ms = 150,
   startup_timeout_ms = 10000,
   inline_status = true,      -- sign-column icons (● ✓ ✗ ~) + virtual text ("[2] 0.4s  ⚠ stale (← #1: lr)")
@@ -171,6 +171,8 @@ The preview follows the cursor line, not only its cell. The line (code) or block
 
 `python/sync.js` adds eased scrolling, interpolation inside paragraphs and between anchors, a highlight on the cursor line, and a one-second hands-off after you scroll the page yourself. Delete it and the page falls back to the plain jump.
 
+With `line_sync = "both"` (the default) the sync also runs the other way. Scroll the page and the line at the cursor's height in the Neovim window becomes the cursor line, at the same height. Click a code line or markdown block and the cursor jumps there. Clicks on links, buttons and outputs, text selections and double clicks are left alone, and the cursor only follows in normal mode. `:IpynbPeekSync off|forward|both` switches the mode for the session.
+
 ## Commands & Motions
 
 | Command | Default Keymap | Description |
@@ -189,6 +191,7 @@ The preview follows the cursor line, not only its cell. The line (code) or block
 | `:IpynbPeekNextCodeCell` | `<leader>jj` | Jump to next code cell (accepts count) |
 | `:IpynbPeekPreviousCodeCell` | `<leader>jk` | Jump to previous code cell (accepts count) |
 | `:IpynbPeekGotoCell [n]` | `<leader>jg` | Jump to 1-based cell number |
+| `:IpynbPeekSync [off\|forward\|both]` | — | Set the scroll sync direction; no argument shows it |
 | `:IpynbPeekOutline` | — | Floating outline of headings & code cells with status/stale icons |
 | `:IpynbPeekVariables` | — | Floating table of kernel variables |
 | `:IpynbPeekSelectKernel` | — | Switch Jupyter kernel via `vim.ui.select` |

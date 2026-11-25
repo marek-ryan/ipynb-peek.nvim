@@ -25,8 +25,10 @@ M.config = {
   python = nil,
   debounce_ms = 60,
   cursor_debounce_ms = 50,
-  --- Scroll the preview to the cursor line, not only to its cell.
-  line_sync = true,
+  --- "both": the preview follows the cursor line and scrolling or clicking the
+  --- preview moves the cursor; "forward": the preview follows only; "off" (or
+  --- false): the preview follows the cursor cell, not its line.
+  line_sync = "both",
   sync_debounce_ms = 150,
   startup_timeout_ms = 10000,
   inline_status = true,
@@ -87,6 +89,16 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
     M.close()
   end,
 })
+
+local sync_modes = { off = true, forward = true, both = true }
+
+local function sync_mode()
+  local mode = M.config.line_sync
+  if mode == false then
+    return "off"
+  end
+  return sync_modes[mode] and mode or "both"
+end
 
 local function is_session_buf_live(bufnr)
   return session.is_active() and session.bufnr == bufnr and vim.api.nvim_buf_is_valid(bufnr)
@@ -723,6 +735,62 @@ local function open_file_at(path, line)
   end
 end
 
+local last_cursor = nil
+
+--- Cursor position in `win` for the preview, and a key that tells repeats apart.
+local function cursor_fields(bufnr, win)
+  local row = vim.api.nvim_win_get_cursor(win)[1]
+  local index, line, lines = cells.line_in_cell(cells.parse(bufnr), row)
+  if index == nil then
+    return nil
+  end
+  local mode = sync_mode()
+  if mode == "off" then
+    return { index = index }, tostring(index)
+  end
+  local view = vim.api.nvim_win_call(win, function()
+    return { vim.fn.winline(), vim.fn.winheight(0) }
+  end)
+  -- middle of the cursor row as a fraction of the window height
+  local ratio = math.floor((view[1] - 0.5) / view[2] * 1000 + 0.5) / 1000
+  local fields = { index = index, line = line, lines = lines, ratio = ratio }
+  fields.follow = mode == "both" or nil
+  return fields, table.concat({ index, line, lines, ratio, mode }, ":")
+end
+
+--- `from = "preview"` marks a move the preview asked for: the page marks the line
+--- but does not scroll back at the reader.
+local function send_cursor(bufnr, win, from)
+  local fields, position = cursor_fields(bufnr, win)
+  if not fields or position == last_cursor then
+    return
+  end
+  last_cursor = position
+  fields.from = from
+  client.request("cursor", fields)
+end
+
+local function follow_preview(bufnr, decoded)
+  local mode = vim.api.nvim_get_mode()
+  if sync_mode() ~= "both" or mode.mode ~= "n" or mode.blocking or type(decoded.index) ~= "number" then
+    return
+  end
+  local win = vim.api.nvim_get_current_win()
+  if vim.api.nvim_win_get_buf(win) ~= bufnr then
+    win = vim.fn.bufwinid(bufnr)
+    if win == -1 then
+      return
+    end
+  end
+  if not cells.place_line(win, bufnr, decoded.index, decoded.line, decoded.tail, decoded.ratio) then
+    return
+  end
+  if decoded.source == "click" and vim.api.nvim_get_current_win() ~= win then
+    vim.api.nvim_set_current_win(win)
+  end
+  send_cursor(bufnr, win, "preview")
+end
+
 local function handle_event(bufnr, decoded)
   if type(decoded) ~= "table" or not vim.api.nvim_buf_is_valid(bufnr) then
     return
@@ -730,6 +798,8 @@ local function handle_event(bufnr, decoded)
   local etype = decoded.type
   if etype == "jump_cell_line" then
     cells.jump_to_cell_in_window(nil, bufnr, decoded.cell_index, decoded.line_offset, true)
+  elseif etype == "preview_line" then
+    follow_preview(bufnr, decoded)
   elseif etype == "goto_cell" then
     cells.jump_to_cell_in_window(nil, bufnr, decoded.index, 1, true)
   elseif etype == "open_file" then
@@ -815,34 +885,14 @@ vim.api.nvim_create_autocmd({ "BufEnter", "BufWinEnter" }, {
 
 local function register_session_autocmds(bufnr)
   vim.api.nvim_clear_autocmds({ group = aug, buffer = bufnr })
-  local last_cursor = nil
+  last_cursor = nil
 
   local function send_cursor_update()
     client.throttle("cursor", M.config.cursor_debounce_ms, function()
       if not is_session_buf_live(bufnr) or vim.api.nvim_get_current_buf() ~= bufnr then
         return
       end
-      local row = vim.api.nvim_win_get_cursor(0)[1]
-      local index, line, lines = cells.line_in_cell(cells.parse(bufnr), row)
-      if index == nil then
-        return
-      end
-      local fields = { index = index }
-      if M.config.line_sync ~= false then
-        -- middle of the cursor row as a fraction of the window height
-        local ratio = (vim.fn.winline() - 0.5) / vim.fn.winheight(0)
-        fields.line, fields.lines = line, lines
-        fields.ratio = math.floor(ratio * 1000 + 0.5) / 1000
-      end
-      local position = table.concat({ index, line, lines, fields.ratio or "" }, ":")
-      if fields.ratio == nil then
-        position = tostring(index)
-      end
-      if position == last_cursor then
-        return
-      end
-      last_cursor = position
-      client.request("cursor", fields)
+      send_cursor(bufnr, vim.api.nvim_get_current_win())
     end)
   end
 
@@ -930,6 +980,10 @@ function M.open()
     browser.open(server.url, M.config.browser, M.config)
     warn_if_unparseable(cells.parse(bufnr))
     schedule_render(bufnr, 0)
+    -- the page lands on the cursor before it first moves, and can follow the reader
+    if vim.api.nvim_get_current_buf() == bufnr then
+      send_cursor(bufnr, vim.api.nvim_get_current_win())
+    end
   end
 
   local started = server.start({
@@ -1021,6 +1075,31 @@ end, {
   nargs = "*",
   complete = function(_, line)
     return #vim.split(line, "%s+") <= 2 and { "html", "report", "pdf" } or {}
+  end,
+})
+--- Sets the scroll sync mode ("off", "forward" or "both"); no argument shows it.
+function M.set_sync(mode)
+  if mode == nil or mode == "" then
+    vim.notify("[ipynb-peek] sync: " .. sync_mode())
+    return
+  end
+  if not sync_modes[mode] then
+    vim.notify("[ipynb-peek] sync must be off, forward or both", vim.log.levels.ERROR)
+    return
+  end
+  M.config.line_sync = mode
+  local bufnr = session.bufnr
+  if is_session_buf_live(bufnr) and vim.api.nvim_get_current_buf() == bufnr then
+    send_cursor(bufnr, vim.api.nvim_get_current_win())
+  end
+end
+
+vim.api.nvim_create_user_command("IpynbPeekSync", function(opts)
+  M.set_sync(opts.args)
+end, {
+  nargs = "?",
+  complete = function()
+    return { "off", "forward", "both" }
   end,
 })
 vim.api.nvim_create_user_command("IpynbPeekGotoCell", function(opts)

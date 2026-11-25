@@ -82,6 +82,17 @@ def _safe_int(val: Any, default: int | None = None) -> int | None:
         return default
 
 
+def _finite(val: Any) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+        return None
+    return float(val)
+
+
+def _unit(val: Any) -> float | None:
+    num = _finite(val)
+    return None if num is None else round(min(1.0, max(0.0, num)), 4)
+
+
 def _normalize_src(raw: Any) -> str:
     if isinstance(raw, list):
         return "".join(str(x) for x in raw)
@@ -463,18 +474,23 @@ class NotebookSession:
         if idx is not None:
             payload: dict[str, Any] = {"index": idx}
             line = _safe_int(msg.get("line"))
-            ratio = msg.get("ratio")
-            has_ratio = isinstance(ratio, (int, float)) and not isinstance(ratio, bool)
-            if line is not None and line >= 0 and has_ratio and math.isfinite(ratio):
+            ratio = _unit(msg.get("ratio"))
+            echo = None
+            if line is not None and line >= 0 and ratio is not None:
                 # line 0 is the cell marker, `lines` the body length and `ratio`
                 # the cursor row as a fraction of the editor window height
                 payload["line"] = line
                 payload["lines"] = max(line, _safe_int(msg.get("lines")) or 0)
-                payload["ratio"] = round(min(1.0, max(0.0, float(ratio))), 4)
+                payload["ratio"] = ratio
+                if msg.get("follow") is True:
+                    payload["follow"] = True
+                if msg.get("from") == "preview":
+                    # the editor followed the page: the page marks the line, but stays put
+                    echo = {**payload, "from": "preview"}
             with self.lock:
                 self.active_index = idx
                 self.cursor = payload
-            self.broadcast_sse("cursor", json.dumps(payload))
+            self.broadcast_sse("cursor", json.dumps(echo or payload))
         return {"ok": True}
 
     def cmd_dag_query(self, msg: dict[str, Any]) -> dict[str, Any]:
@@ -998,6 +1014,26 @@ class NotebookSession:
                 return self.exec_count_to_cell[ec]
         return _safe_int(payload.get("own_index"))
 
+    def _preview_line(self, source: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """The page asks the editor to show a source line at `ratio` of its window height.
+
+        `line` is the offset from the cell marker. With `tail` the target lies that far
+        into the cell's lines from `line` on (the stretch below its last anchor).
+        """
+        idx = _safe_int(payload.get("index"))
+        line = _safe_int(payload.get("line"))
+        ratio = _unit(payload.get("ratio"))
+        if idx is None or idx < 0 or line is None or line < 0 or ratio is None:
+            return {"ok": False, "error": "invalid line position"}
+        event: dict[str, Any] = {
+            "type": "preview_line", "source": source, "index": idx, "line": line, "ratio": ratio
+        }
+        tail = _unit(payload.get("tail"))
+        if tail is not None:
+            event["tail"] = tail
+        self.emit(event)
+        return {"ok": True}
+
     def handle_browser_action(self, payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(payload, dict):
             return {"ok": False, "error": "payload must be an object"}
@@ -1006,6 +1042,8 @@ class NotebookSession:
             return self.cmd_interrupt({})
         if action == "stdin":
             return self.cmd_input({"value": payload.get("value", "")})
+        if action in ("scroll", "click"):
+            return self._preview_line(action, payload)
         if action != "jump":
             return {"ok": False, "error": f"unknown action: {action}"}
 

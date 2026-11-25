@@ -165,3 +165,34 @@ describe("cells.line_in_cell", function()
     assert.are.same({ 1, 1, 1 }, { cells.line_in_cell(parsed, 7) })
   end)
 end)
+
+describe("cells.place_line", function()
+  it("puts the line at the window height of the ratio, tail lines after the last anchor", function()
+    local lines = { "# %%" }
+    for k = 1, 80 do
+      lines[#lines + 1] = "x" .. k .. " = " .. k
+    end
+    vim.list_extend(lines, { "", "# %%", "y = 1" })
+    local bufnr = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+    vim.api.nvim_set_current_buf(bufnr)
+    vim.wo.scrolloff = 0
+    local win = vim.api.nvim_get_current_win()
+    local height = vim.api.nvim_win_get_height(win)
+
+    assert.are.equal(41, cells.place_line(win, bufnr, 0, 40, nil, 0.5))
+    assert.are.equal(41, vim.api.nvim_win_get_cursor(win)[1])
+    assert.are.equal(math.floor(0.5 * height) + 1, vim.fn.winline())
+
+    -- tail 0.9 over lines 80..81 lands on the blank separator
+    assert.are.equal(82, cells.place_line(win, bufnr, 0, 80, 0.9, 0.5))
+    -- out-of-range offsets clamp to the cell, unknown cells are refused
+    assert.are.equal(82, cells.place_line(win, bufnr, 0, 500, nil, 0.5))
+    assert.is_nil(cells.place_line(win, bufnr, 7, 1, nil, 0.5))
+
+    -- near the top the view cannot scroll further: topline stays at 1
+    assert.are.equal(3, cells.place_line(win, bufnr, 0, 2, nil, 0.9))
+    assert.are.equal(1, vim.fn.line("w0"))
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+  end)
+end)

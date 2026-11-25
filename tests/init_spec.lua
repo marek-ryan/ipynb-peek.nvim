@@ -241,16 +241,53 @@ describe("M.open / M.close regressions", function()
     local bufnr = make_buffer(lines, vim.fn.tempname() .. ".ipynb")
     M.config.line_sync = false
     M.open()
-    last_start_opts.on_ready()
     requests = {}
+    -- the position goes out once the server is ready, line moves inside the cell do not
+    last_start_opts.on_ready()
 
     vim.api.nvim_win_set_cursor(0, { 2, 0 })
     vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
     vim.api.nvim_win_set_cursor(0, { 3, 0 })
     vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
-    M.config.line_sync = true
+    M.config.line_sync = "both"
+    local sent = vim.tbl_filter(function(r)
+      return r.cmd == "cursor"
+    end, requests)
+    assert.are.equal(1, #sent)
+    assert.are.same({ index = 0 }, sent[1].fields)
+  end)
+
+  it("follows the preview in mode both and marks the cursor echo", function()
+    local lines = { "# %%" }
+    for k = 1, 60 do
+      lines[#lines + 1] = "v" .. k .. " = " .. k
+    end
+    local bufnr = make_buffer(lines, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    requests = {}
+
+    last_start_opts.on_event({ type = "preview_line", source = "scroll", index = 0, line = 30, ratio = 0.5 })
+    assert.are.equal(31, vim.api.nvim_win_get_cursor(0)[1])
     assert.are.equal(1, #requests)
-    assert.are.same({ index = 0 }, requests[1].fields)
+    local fields = requests[1].fields
+    assert.are.same({ 0, 30, "preview", true }, { fields.index, fields.line, fields.from, fields.follow })
+
+    -- the cursor autocmds see the position already sent
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
+    vim.api.nvim_exec_autocmds("WinScrolled", { buffer = bufnr })
+    assert.are.equal(1, #requests)
+
+    -- other modes leave the cursor alone
+    M.set_sync("forward")
+    assert.is_nil(requests[2].fields.follow)
+    last_start_opts.on_event({ type = "preview_line", source = "click", index = 0, line = 5, ratio = 0.5 })
+    assert.are.equal(31, vim.api.nvim_win_get_cursor(0)[1])
+    M.set_sync("off")
+    assert.are.same({ index = 0 }, requests[3].fields)
+    M.set_sync("both")
+    assert.are.equal(4, #requests)
+    assert.is_true(requests[4].fields.follow)
   end)
 
   it("flushes sync_now before dag_query in run_affected, run_slice, deps, audit", function()
