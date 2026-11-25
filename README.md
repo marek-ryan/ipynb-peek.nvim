@@ -187,8 +187,9 @@ require("render-markdown").setup({
 
 With `output.enable`, each code cell's outputs show under its last non-blank
 line as virtual lines behind a `│` gutter: saved outputs as soon as the notebook
-opens, new ones when a cell finishes. No session is needed to see saved ones,
-and the buffer text and the saved file never change.
+opens, new ones while a cell runs (see
+[Outputs of a running cell](#outputs-of-a-running-cell)). No session is needed
+to see saved ones, and the buffer text and the saved file never change.
 
 - stdout is plain text, stderr is in `IpynbPeekOutputStderr`, and an error is
   `ename: evalue` plus its traceback in `IpynbPeekOutputError`. ANSI colors are
