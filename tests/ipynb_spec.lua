@@ -152,6 +152,54 @@ describe("ipynb pure Lua reader/writer", function()
     os.remove(tmp)
   end)
 
+  it("handles repeated output reports from a running cell", function()
+    local tmp = vim.fn.tempname() .. ".ipynb"
+    local initial = ipynb.encode_notebook({
+      nbformat = 4,
+      nbformat_minor = 5,
+      metadata = vim.empty_dict(),
+      cells = {
+        {
+          id = "c0",
+          cell_type = "code",
+          metadata = vim.empty_dict(),
+          execution_count = vim.NIL,
+          outputs = {},
+          source = { "a = 1" },
+        },
+      },
+    })
+    vim.fn.writefile(vim.split(initial, "\n", { plain = true }), tmp)
+    local bufnr = vim.api.nvim_create_buf(false, false)
+    vim.api.nvim_set_current_buf(bufnr)
+    ipynb.read_buffer(bufnr, tmp)
+
+    local function report(text)
+      ipynb.update_cell_outputs(bufnr, 0, 1, { { output_type = "stream", name = "stdout", text = text } })
+    end
+
+    report("1\n")
+    assert.is_true(vim.bo[bufnr].modified)
+    ipynb.write_buffer(bufnr, tmp)
+    local saved = vim.fn.readfile(tmp)
+
+    -- The idle event repeats the last live one: nothing left to save
+    report("1\n")
+    assert.is_false(vim.bo[bufnr].modified)
+    assert.are.same(saved, vim.fn.readfile(tmp))
+
+    -- Same outputs, edited source: the stored source still follows the buffer
+    vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { "a = 2" })
+    report("1\n")
+    assert.are.equal("a = 2", vim.b[bufnr].ipynb_state.cells[1].source)
+
+    ipynb.write_buffer(bufnr, tmp)
+    report("1\n2\n")
+    assert.is_true(vim.bo[bufnr].modified)
+    assert.are.same({ "1\n", "2\n" }, vim.b[bufnr].ipynb_state.cells[1].outputs[1].text)
+    os.remove(tmp)
+  end)
+
   it("stores kernel outputs as nbformat line lists and leaves outputs from disk alone", function()
     local tmp = vim.fn.tempname() .. ".ipynb"
     local function code_cell(id, source, outputs)

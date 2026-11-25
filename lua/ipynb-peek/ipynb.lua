@@ -463,18 +463,21 @@ function M.update_cell_outputs(bufnr, index, execution_count, outputs)
   local changed = prev == nil
     or prev.execution_count ~= new_ec
     or not vim.deep_equal(prev.outputs or {}, new_outputs)
-
-  local entry = prev
-    or { cell_type = cell and cell.cell_type or "code", metadata = vim.empty_dict() }
-  entry.cell_type = cell and cell.cell_type or entry.cell_type or "code"
-  if cell then
-    entry.source = cells.display_source_from_lines(lines, cell)
+  local cell_type = cell and cell.cell_type or prev and prev.cell_type or "code"
+  local source = cell and cells.display_source_from_lines(lines, cell) or prev and prev.source
+  -- A running cell reports many times; writing b:ipynb_state copies the whole notebook.
+  if not changed and prev.cell_type == cell_type and prev.source == source then
+    return
   end
+
+  local entry = prev or { metadata = vim.empty_dict() }
+  entry.cell_type = cell_type
+  entry.source = source
   entry.execution_count = new_ec
   entry.outputs = new_outputs
   state.cells[pos] = entry
   vim.b[bufnr].ipynb_state = state
-  if changed then
+  if changed and not vim.bo[bufnr].modified then
     vim.bo[bufnr].modified = true
   end
 end
