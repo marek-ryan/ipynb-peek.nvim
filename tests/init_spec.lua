@@ -262,21 +262,28 @@ describe("M.open / M.close regressions", function()
     }, browser_calls)
   end)
 
-  it("keeps warning on reopen for non-app browsers", function()
-    local warnings = {}
+  it("opens the preview again on a running session for every browser setting", function()
+    local notifications = {}
     local orig_notify = vim.notify
     vim.notify = function(msg)
-      table.insert(warnings, msg)
+      table.insert(notifications, msg)
     end
-    make_buffer({ "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
-    M.open()
-    last_start_opts.on_ready()
-    M.open()
+    for _, preference in ipairs({ "default", false, { "surf" } }) do
+      M.config.browser = preference
+      make_buffer({ "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
+      browser_calls = {}
+      M.open()
+      last_start_opts.on_ready()
+      M.open()
+      assert.are.same({
+        { "open", server_stub.url, preference },
+        { "open", server_stub.url, preference },
+      }, browser_calls)
+      M.close()
+    end
     vim.notify = orig_notify
-    assert.are.equal(1, #vim.tbl_filter(function(c)
-      return c[1] == "open"
-    end, browser_calls))
-    assert.is_truthy(warnings[#warnings]:find("already open for this notebook", 1, true))
+    assert.are.equal(3, server_start_calls)
+    assert.are.same({}, notifications)
   end)
 
   it("clears buffer-local autocmds on M.close() so old buffer delete keeps new session", function()
@@ -502,7 +509,7 @@ describe("M.open / M.close regressions", function()
     assert.are.equal("audit", requests[2].fields.kind)
   end)
 
-  it("rejects a second notebook while one preview is open", function()
+  it("rejects a second notebook while one session is running", function()
     local first = make_buffer({ "# %%", "1" }, vim.fn.tempname() .. ".ipynb")
     M.open()
     make_buffer({ "# %%", "2" }, vim.fn.tempname() .. ".ipynb")
@@ -514,7 +521,7 @@ describe("M.open / M.close regressions", function()
     M.open()
     vim.notify = orig_notify
     assert.are.equal(1, server_start_calls)
-    assert.is_truthy(notifications[1]:find("already open for another notebook", 1, true))
+    assert.is_truthy(notifications[1]:find("already running for another notebook", 1, true))
     assert.are.equal(first, session.bufnr)
   end)
 
@@ -526,5 +533,162 @@ describe("M.open / M.close regressions", function()
 
     last_start_opts.on_exit()
     assert.are.equal("idle", session.state)
+  end)
+end)
+
+describe("M.start and start_on_run", function()
+  local orig_notify = vim.notify
+  local notifications
+
+  local function sent()
+    return vim.tbl_map(function(r)
+      return r.cmd
+    end, requests)
+  end
+
+  before_each(function()
+    M.close()
+    requests = {}
+    server_start_calls = 0
+    browser_calls = {}
+    notifications = {}
+    vim.notify = function(msg)
+      table.insert(notifications, msg)
+    end
+  end)
+
+  after_each(function()
+    vim.notify = orig_notify
+    M.close()
+    M.config.start_on_run = false
+    M.config.browser = "default"
+    M.config.startup_timeout_ms = 10000
+    server_stub.error = nil
+  end)
+
+  it("starts a session without a preview and runs cells on it", function()
+    make_buffer({ "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
+    M.start()
+    assert.are.equal(1, server_start_calls)
+    assert.are.equal("starting", session.state)
+    last_start_opts.on_ready()
+    assert.is_true(session.is_active())
+    assert.are.same({}, browser_calls)
+    assert.are.same({ "render", "cursor" }, sent())
+
+    requests = {}
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    M.run_cell()
+    assert.are.same({ "execute" }, sent())
+
+    M.start()
+    assert.are.equal(1, server_start_calls)
+    assert.is_truthy(notifications[#notifications]:find("already running", 1, true))
+  end)
+
+  it("opens the preview on a started session without a second server", function()
+    M.config.browser = false
+    make_buffer({ "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
+    M.start()
+    -- asked for twice while starting, opened once when ready
+    M.open()
+    M.open()
+    assert.are.same({}, browser_calls)
+    last_start_opts.on_ready()
+    assert.are.same({ { "open", server_stub.url, false } }, browser_calls)
+    M.open()
+    assert.are.equal(2, #browser_calls)
+    assert.are.equal(1, server_start_calls)
+  end)
+
+  it("refuses runs without a session when start_on_run is off", function()
+    make_buffer({ "# %%", "x = 1", "# %%", "y = 2" }, vim.fn.tempname() .. ".ipynb")
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    M.run_cell_and_advance()
+    M.run_all()
+    assert.are.equal(2, vim.api.nvim_win_get_cursor(0)[1])
+    assert.are.equal(0, server_start_calls)
+    assert.are.equal(2, #notifications)
+    assert.is_truthy(notifications[1]:find("no notebook session is running", 1, true))
+  end)
+
+  it("starts the session on the first run and sends queued runs behind the render", function()
+    M.config.start_on_run = true
+    make_buffer({ "# %%", "x = 1", "# %%", "y = x + 1", "# %%", "z = 3" }, vim.fn.tempname() .. ".ipynb")
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    M.run_cell_and_advance()
+    assert.are.equal(4, vim.api.nvim_win_get_cursor(0)[1])
+    M.run_cell_and_advance()
+    assert.are.equal(6, vim.api.nvim_win_get_cursor(0)[1])
+    assert.are.equal(1, server_start_calls)
+    assert.are.same({}, requests)
+    assert.are.same({ "[ipynb-peek] starting the kernel…" }, notifications)
+
+    last_start_opts.on_ready()
+    assert.are.same({ "render", "execute", "execute", "cursor" }, sent())
+    assert.are.same({ 0, "x = 1" }, { requests[2].fields.index, requests[2].fields.code })
+    assert.are.same({ 1, "y = x + 1" }, { requests[3].fields.index, requests[3].fields.code })
+    assert.are.same({}, browser_calls)
+
+    requests = {}
+    M.run_cell()
+    assert.are.same({ "execute" }, sent())
+    assert.are.equal(1, #notifications)
+  end)
+
+  it("queues run all and run slice, and keeps a second notebook out", function()
+    M.config.start_on_run = true
+    local first = make_buffer({ "# %%", "a = 1", "# %%", "b = a" }, vim.fn.tempname() .. ".ipynb")
+    M.run_all()
+    vim.api.nvim_win_set_cursor(0, { 4, 0 })
+    M.run_slice()
+
+    make_buffer({ "# %%", "c = 1" }, vim.fn.tempname() .. ".ipynb")
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    M.run_cell()
+    assert.are.equal(1, server_start_calls)
+    assert.is_truthy(notifications[#notifications]:find("belongs to the notebook", 1, true))
+
+    vim.api.nvim_set_current_buf(first)
+    last_start_opts.on_ready()
+    assert.are.same({ "render", "execute", "sync", "dag_query", "cursor" }, sent())
+    assert.are.equal(0, requests[2].fields.index)
+    assert.are.same({ "upstream", 1 }, { requests[4].fields.kind, requests[4].fields.index })
+  end)
+
+  it("drops queued runs with an error when the server fails or times out", function()
+    M.config.start_on_run = true
+    make_buffer({ "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+
+    M.run_cell()
+    local dead = last_start_opts
+    server_stub.error = "boom"
+    dead.on_exit()
+    assert.are.equal("idle", session.state)
+    assert.are.equal("[ipynb-peek] boom", notifications[#notifications])
+    dead.on_ready()
+    assert.are.same({}, requests)
+
+    local orig_start = server_stub.start
+    server_stub.start = function()
+      server_start_calls = server_start_calls + 1
+      return false
+    end
+    notifications = {}
+    server_stub.error = "no python"
+    M.run_cell()
+    server_stub.start = orig_start
+    assert.are.same({ "[ipynb-peek] no python" }, notifications)
+    assert.are.equal("idle", session.state)
+
+    M.config.startup_timeout_ms = 20
+    M.run_cell()
+    assert.are.equal(3, server_start_calls)
+    assert.is_true(vim.wait(1000, function()
+      return session.state == "idle"
+    end))
+    assert.are.equal("[ipynb-peek] server timed out after 20ms", notifications[#notifications])
+    assert.are.same({}, requests)
   end)
 end)

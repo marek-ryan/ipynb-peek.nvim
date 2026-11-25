@@ -45,6 +45,7 @@ require("ipynb-peek").setup({
   line_sync = "both",        -- "forward": nvim moves the preview only; "off" (or false): cell, not line
   sync_debounce_ms = 150,
   startup_timeout_ms = 10000,
+  start_on_run = false,      -- a run with no session starts one without the preview (see below)
   inline_status = true,      -- sign-column icons (● ✓ ✗ ~) + virtual text ("[2] 0.4s  ⚠ stale (← #1: lr)")
   theme = "auto",            -- "nvim": page and code colors from the colorscheme (see below)
   theme_colors = {},         -- theme = "nvim" colors, e.g. { bg = "#1e2127" } for a transparent Normal
@@ -59,6 +60,7 @@ require("ipynb-peek").setup({
   },
   keymaps = {
     open = "<leader>jo",
+    start = "<leader>jS",
     close = "<leader>jc",
     run_cell = "<leader>jr",
     run_cell_advance = "<leader>jn",
@@ -76,9 +78,17 @@ require("ipynb-peek").setup({
 })
 ```
 
+### Without the preview
+
+`:IpynbPeekStart` starts the session for the notebook (the server; the kernel follows on the first run) without opening the preview. Cells run as usual: the sign column and virtual text show their status, and outputs are saved with the notebook. `:IpynbPeekOpen` on the running session opens the preview at any time (with `browser = false` it notifies the URL) and keeps the kernel state; `:IpynbPeekClose` stops both.
+
+With `start_on_run = true`, the first run command (run cell, run and advance, run all, run affected, run slice) on a notebook without a session starts one the same way and runs once the server is up. Runs issued while a session starts wait for it and go out in order. A failed or timed-out start drops them with the error.
+
+`:IpynbPeekRunCellAndAdvance` on a markdown or raw cell only moves to the next cell, with or without a session, so one key steps through the notebook.
+
 ### Preview window
 
-`browser = "app"` opens the preview as its own window (no tabs or URL bar) in the first installed Chromium-family browser, on a dedicated profile under `stdpath("state")/ipynb-peek/browser`, so it never joins your everyday browser session. `:IpynbPeekOpen` on a running preview brings the window back if you closed it and leaves an open one alone; `:IpynbPeekClose` and quitting Neovim close it. If the browser exits with an error, the notification carries the preview URL.
+`browser = "app"` opens the preview as its own window (no tabs or URL bar) in the first installed Chromium-family browser, on a dedicated profile under `stdpath("state")/ipynb-peek/browser`, so it never joins your everyday browser session. `:IpynbPeekOpen` on a running session brings the window back if you closed it and leaves an open one alone; `:IpynbPeekClose` and quitting Neovim close it. If the browser exits with an error, the notification carries the preview URL.
 
 On Wayland the window class is `<browser>-127.0.0.1__-ipynb-peek` (e.g. `brave-127.0.0.1__-ipynb-peek`), stable across ports, so a compositor rule can place it. Hyprland:
 
@@ -187,8 +197,9 @@ A transparent colorscheme leaves `Normal` without a background. The page then us
 
 | Command | Default Keymap | Description |
 | --- | --- | --- |
-| `:IpynbPeekOpen` | `<leader>jo` | Start the Python preview server and open preview |
-| `:IpynbPeekClose` | `<leader>jc` | Stop the preview server and kernel cleanly |
+| `:IpynbPeekOpen` | `<leader>jo` | Open the preview, starting the session if needed |
+| `:IpynbPeekStart` | `<leader>jS` | Start the session (server and kernel) without the preview |
+| `:IpynbPeekClose` | `<leader>jc` | Stop the server and kernel cleanly and close the preview |
 | `:IpynbPeekRunCell` | `<leader>jr` | Execute the code cell under the cursor |
 | `:IpynbPeekRunCellAndAdvance` | `<leader>jn` | Execute current cell and advance to next cell; on a markdown or raw cell only advance |
 | `:IpynbPeekRunAll` | `<leader>jR` | Run all code cells top-to-bottom (skips `tags=["skip-run-all"]`) |
