@@ -623,6 +623,34 @@ class TestLiveOutputs(unittest.TestCase):
         reported = [(e["index"], e["outputs"][0]["text"]) for e in self._reported()]
         self.assertEqual(reported, [(1, "x\n")])
 
+    def test_restart_mid_run_reports_the_outputs_so_far(self):
+        self._start("m1", 0, 1)
+        self._print("m1", "a\n")
+        self._tick(server.LIVE_OUTPUTS_INTERVAL)
+        self._print("m1", "b\n")
+        self.session.cmd_restart({})
+        self._tick(10)
+        reported = self._reported(0)
+        self.assertEqual(len(reported), 2)
+        self.assertEqual(reported[-1]["outputs"], self.session.cells[0]["outputs"])
+        self.assertEqual(reported[-1]["outputs"][0]["text"], "a\nb\n")
+
+    def test_kernel_death_reports_a_pending_handle_update_in_a_finished_cell(self):
+        shown = {"data": {"text/plain": "0"}, "metadata": {}, "transient": {"display_id": "d1"}}
+        self._start("m1", 0, 1)
+        self._iopub("m1", "display_data", **shown)
+        self._iopub("m1", "status", execution_state="idle")
+        self._start("m2", 1, 2)
+        self._print("m2", "working\n")
+        self._update("m2", "d1", {"text/plain": "1"})
+        self.session._handle_kernel_death()
+        self._tick(10)
+
+        self.assertEqual(self._reported(0)[-1]["outputs"][0]["data"], {"text/plain": "1"})
+        dying = self._reported(1)
+        self.assertEqual(len(dying), 1, "the running cell gets only its KernelDied report")
+        self.assertEqual([o["output_type"] for o in dying[0]["outputs"]], ["stream", "error"])
+
 
 class TestStdioProtocol(unittest.TestCase):
     def _spawn(self, *args: str):

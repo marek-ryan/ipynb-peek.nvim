@@ -630,7 +630,8 @@ class NotebookSession:
             self._kc = self._km = None
             self._running_msgs.clear()
             self._pending_clear.clear()
-            self._live_due.clear()
+            # No idle event follows, so what Neovim has not seen yet goes out now.
+            self._report_live_outputs(list(self._live_due))
             self._display_outputs.clear()
             waiters = list(self._inspect_waiters.values())
             self._inspect_waiters.clear()
@@ -654,6 +655,9 @@ class NotebookSession:
             running = list(self._running_msgs.values())
             self._running_msgs.clear()
             self._pending_clear.clear()
+            # Running cells get their final report with the KernelDied error below.
+            dying = {info["index"] for info in running}
+            self._report_live_outputs([i for i in self._live_due if i not in dying])
             self._live_due.clear()
             self._display_outputs.clear()
             waiters = list(self._inspect_waiters.values())
