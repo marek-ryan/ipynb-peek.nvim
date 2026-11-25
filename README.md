@@ -58,6 +58,10 @@ require("ipynb-peek").setup({
     enable = false,          -- markdown cells read as markdown in the buffer (see below)
     conceal_prefix = true,   -- hide the leading "# " (shown on the cursor line)
   },
+  output = {
+    enable = false,          -- cell outputs as virtual lines under code cells (see below)
+    max_lines = 12,          -- rows per output block; longer output ends in "... N more lines"
+  },
   keymaps = {
     open = "<leader>jo",
     start = "<leader>jS",
@@ -74,6 +78,8 @@ require("ipynb-peek").setup({
     next_cell = "<leader>jj",
     prev_cell = "<leader>jk",
     goto_cell = "<leader>jg",
+    toggle_output = "<leader>jt",
+    open_output = "<leader>jv",
   },
 })
 ```
@@ -177,6 +183,41 @@ require("render-markdown").setup({
 })
 ```
 
+### Outputs in the buffer
+
+With `output.enable`, each code cell's outputs show under its last non-blank
+line as virtual lines behind a `│` gutter: saved outputs as soon as the notebook
+opens, new ones when a cell finishes. No session is needed to see saved ones,
+and the buffer text and the saved file never change.
+
+- stdout is plain text, stderr is in `IpynbPeekOutputStderr`, and an error is
+  `ename: evalue` plus its traceback in `IpynbPeekOutputError`. ANSI colors are
+  stripped, and carriage returns and backspaces replay the way a terminal does,
+  so a progress bar shows its final state.
+- A rich output shows one representation: `text/markdown` (headings and code
+  fences highlighted), then an image, then `text/plain`. An image is one line,
+  `[image/png 640x480: open the preview]`, and HTML or another rich type is
+  `[html output: open the preview]` when it has no `text/plain`, or only
+  Python's default repr such as `<IPython.core.display.HTML object>`.
+- Lines wrap at word boundaries to the window's text width and re-wrap when the
+  window resizes. With the notebook in several windows, the current one sets
+  the width, or the first one when the notebook is not current.
+- A block takes at most `max_lines` rows. Longer output keeps its first rows, or
+  an error its last rows, and ends in `... N more lines: <leader>jv`.
+  `:IpynbPeekOutputOpen` opens the whole output of the cell under the cursor in
+  a scratch split, as plain text (markdown filetype when all of it is markdown)
+  to read, search and yank; `q` closes it.
+- Blocks follow edits and settle at the cell's new last line after a short
+  pause. A cell shows the outputs a save would write for it: matched by source
+  and position, the way the save matches them.
+- `:IpynbPeekOutput on|off|toggle` switches the blocks for the current notebook.
+- Highlight groups are default links a colorscheme can override:
+  `IpynbPeekOutput`, `IpynbPeekOutputGutter`, `IpynbPeekOutputStderr`,
+  `IpynbPeekOutputError`, `IpynbPeekOutputHeading`, `IpynbPeekOutputCode`,
+  `IpynbPeekOutputPlaceholder` and `IpynbPeekOutputMore`.
+- Opening a 1.2 MB notebook of 200 cells, 150 of them with outputs, takes about
+  31 ms instead of 14 ms.
+
 ### Scroll sync
 
 The preview follows the cursor line, not only its cell. The line (code) or block (markdown) under the cursor sits at the same height in the page as the cursor in the Neovim window, and it follows `<C-e>`/`<C-y>` and `zz`/`zt`/`zb` too. Markdown lines inside a paragraph map to the paragraph's first line. If you scroll the page yourself, edits leave it there until the cursor moves again.
@@ -216,6 +257,8 @@ Neovim gets a cell's outputs while it runs, not only when it finishes: prints, d
 | `:IpynbPeekNextCodeCell` | `<leader>jj` | Jump to next code cell (accepts count) |
 | `:IpynbPeekPreviousCodeCell` | `<leader>jk` | Jump to previous code cell (accepts count) |
 | `:IpynbPeekGotoCell [n]` | `<leader>jg` | Jump to 1-based cell number |
+| `:IpynbPeekOutput [on\|off\|toggle]` | `<leader>jt` | Show or hide cell outputs in the buffer; no argument toggles |
+| `:IpynbPeekOutputOpen` | `<leader>jv` | Open the full output of the cell under the cursor in a split |
 | `:IpynbPeekSync [off\|forward\|both]` | — | Set the scroll sync direction; no argument shows it |
 | `:IpynbPeekOutline` | — | Floating outline of headings & code cells with status/stale icons |
 | `:IpynbPeekVariables` | — | Floating table of kernel variables |

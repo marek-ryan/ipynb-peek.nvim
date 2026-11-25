@@ -1,6 +1,7 @@
 --- Pure Lua `.ipynb` <-> `# %%` buffer reader/writer (BufReadCmd / BufWriteCmd).
 local cells = require("ipynb-peek.cells")
 local markdown = require("ipynb-peek.markdown")
+local output = require("ipynb-peek.output")
 local uv = vim.uv or vim.loop
 
 local M = {}
@@ -257,7 +258,10 @@ local function find_exact_unused(prev_cells, used_prev, cell_type, source)
   return nil, nil
 end
 
-local function reconcile_cells(parsed, sources, prev_cells)
+--- Pairs each parsed cell with the previous notebook cell it continues: the
+--- same type and source at its position, then anywhere, then the same type at
+--- its position. Saves take outputs and ids from the match.
+function M.match_cells(parsed, sources, prev_cells)
   local matched, used_prev = {}, {}
 
   for i, cell in ipairs(parsed) do
@@ -337,7 +341,7 @@ function M.from_lines(lines, prev_state)
     sources[i] = cells.display_source_from_lines(lines, cell)
   end
 
-  local matched = reconcile_cells(parsed, sources, prev_cells)
+  local matched = M.match_cells(parsed, sources, prev_cells)
   local used_ids = {}
   local nb_cells = {}
   for i, cell in ipairs(parsed) do
@@ -480,6 +484,7 @@ function M.update_cell_outputs(bufnr, index, execution_count, outputs)
   if changed and not vim.bo[bufnr].modified then
     vim.bo[bufnr].modified = true
   end
+  output.update(bufnr, pos, entry)
 end
 
 function M.buffer_to_json(bufnr)
@@ -540,6 +545,7 @@ function M.read_buffer(bufnr, path)
   vim.bo[bufnr].filetype = "python"
   vim.bo[bufnr].modified = false
   cells.invalidate(bufnr)
+  output.attach(bufnr, state.cells)
 end
 
 function M.write_buffer(bufnr, path)
@@ -559,6 +565,7 @@ function M.write_buffer(bufnr, path)
 
   local _, fresh_state = M.to_lines(nb)
   vim.b[bufnr].ipynb_state = fresh_state
+  output.resync(bufnr)
   vim.bo[bufnr].modified = false
   vim.api.nvim_exec_autocmds("BufWritePost", { buffer = bufnr, modeline = false })
 end
