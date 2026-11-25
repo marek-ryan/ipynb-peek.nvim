@@ -66,6 +66,7 @@ require("ipynb-peek").setup({
     gutter = "│ ",           -- drawn before every row of a block
     header = false,          -- function(width, info) for a row above each block (see below)
     fill = false,            -- pad rows to the window width under IpynbPeekOutputBlock (see below)
+    gap = 0,                 -- blank rows between a cell's last line and its block
   },
   keymaps = {
     open = "<leader>jo",

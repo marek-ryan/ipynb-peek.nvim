@@ -292,8 +292,28 @@ end)
 
 describe("output block style", function()
   after_each(function()
-    output.setup({ enable = false, gutter = "│ ", header = false, fill = false })
+    output.setup({ enable = false, gutter = "│ ", header = false, fill = false, gap = 0 })
     vim.cmd("silent! %bwipeout!")
+  end)
+
+  it("leaves blank rows above the block, outside the band", function()
+    output.setup({
+      enable = true,
+      gap = 1,
+      fill = true,
+      header = function()
+        return "out"
+      end,
+    }, "x")
+    local bufnr = open_notebook({ code_cell("c0", { "x" }, { stream("a\n") }) })
+    local rows = blocks(bufnr)[1]
+    assert.are.equal(3, #rows)
+    assert.are.equal("", rows[1])
+    assert.is_truthy(rows[2]:match("^out +$"))
+    assert.is_truthy(rows[3]:match("^│ a +$"))
+
+    output.setup({ gap = 0 })
+    assert.are.equal(2, #blocks(bufnr)[1])
   end)
 
   it("draws the gutter given and wraps to the width it leaves", function()

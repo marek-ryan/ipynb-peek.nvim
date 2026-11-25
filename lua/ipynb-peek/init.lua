@@ -103,6 +103,8 @@ M.config = {
     --- IpynbPeekOutputBlock over the block, so a background set on that group
     --- shows as a solid band.
     fill = false,
+    --- Blank rows between a cell's last line and its block.
+    gap = 0,
   },
 }
 

@@ -62,8 +62,10 @@ local opts = {
   gutter = "│ ",
   header = false,
   fill = false,
+  gap = 0,
 }
 local gutter, gutter_width = "│ ", 2
+local gap_rows = 0
 local open_hint = ":IpynbPeekOutputOpen"
 local buffers = {}
 local next_id = 0
@@ -706,6 +708,9 @@ local function draw(bufnr)
         if top then
           table.insert(entry.virt, 1, top)
         end
+        for _ = 1, entry.virt and gap_rows or 0 do
+          table.insert(entry.virt, 1, { { "", HL.text } })
+        end
         entry.width = width
         entry.follow = follow
         entry.index = i
@@ -1009,6 +1014,7 @@ function M.setup(user_opts, open_key)
   opts = vim.tbl_extend("force", opts, user_opts or {})
   gutter = type(opts.gutter) == "string" and opts.gutter or "│ "
   gutter_width = vim.api.nvim_strwidth(gutter)
+  gap_rows = math.max(0, math.floor(tonumber(opts.gap) or 0))
   open_hint = open_key or ":IpynbPeekOutputOpen"
   for bufnr, state in pairs(buffers) do
     for _, entry in ipairs(all_entries(state)) do
