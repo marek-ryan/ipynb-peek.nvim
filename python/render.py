@@ -31,6 +31,7 @@ except Exception:
     HAS_LATEX2MATHML = False
 
 _TEMPLATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "page.html")
+_SYNC_JS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sync.js")
 _BASE64_RE = re.compile(r"^[A-Za-z0-9+/=]+$")
 
 
@@ -1044,6 +1045,15 @@ def render_cell_html(
     return f'<section id="cell-{idx}" class="{cls_str}" data-index="{idx}">{inner}</section>'
 
 
+def _sync_js() -> str:
+    """Optional eased scroll-sync layer, inlined into the live page when present."""
+    try:
+        with open(_SYNC_JS_PATH, "r", encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
 def render_document(
     cells: list[dict[str, Any]],
     stale_map: dict[int, dict[str, Any]] | None = None,
@@ -1087,8 +1097,10 @@ def render_document(
         doc = doc.replace("<!--LIVE_SCRIPT-->", "").replace("<!--/LIVE_SCRIPT-->", "")
         doc = doc.replace("{{TOKEN_URL}}", qtok)
         doc = doc.replace("{{TOKEN_JSON}}", json.dumps(token))
+        sync_js = _sync_js()
+        doc = doc.replace("{{SYNC_JS}}", f"<script>{sync_js}</script>" if sync_js else "")
         if nonce:
-            doc = doc.replace("<script>", f'<script nonce="{html.escape(nonce)}">', 1)
+            doc = doc.replace("<script>", f'<script nonce="{html.escape(nonce)}">')
 
     doc = doc.replace("{{TITLE}}", html.escape(title))
     doc = doc.replace("{{PYGMENTS_CSS}}", pygments_css())

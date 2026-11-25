@@ -358,7 +358,9 @@ class TestRenderHelpers(unittest.TestCase):
     def test_live_script_carries_csp_nonce(self):
         cells = [{"cell_type": "code", "source": "x", "status": "busy"}]
         live = render.render_document(cells, title="t", token="tok", nonce="n0nce")
-        self.assertEqual(live.count('<script nonce="n0nce">'), 1)
+        scripts = 2 if render._sync_js() else 1
+        self.assertEqual(live.count('<script nonce="n0nce">'), scripts)
+        self.assertEqual(live.count("<script"), scripts)
         self.assertIn('data-kind="interrupt"', live)
         exported = render.render_document(cells, title="t", export=True, nonce="n0nce")
         self.assertNotIn("n0nce", exported)
