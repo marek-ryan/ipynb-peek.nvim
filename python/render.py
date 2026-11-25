@@ -512,7 +512,11 @@ _KEYWORD_KEYS = {
     **dict.fromkeys(("try", "except", "finally", "raise"), "kex"),
     **dict.fromkeys(("async", "await"), "kco"),
 }
-_CALLEE_CLASSES = frozenset(("n", "nb", "bp", "nc", "nd", "fm", "n fc", "n ct"))
+_NAME_CLASSES = ("n", "n no", "n ty")
+_CALLEE_CLASSES = frozenset((*_NAME_CLASSES, "nb", "bp", "nc", "nd", "fm", "n fc", "n ct"))
+# the naming conventions treesitter highlights as @constant and @type
+_CONSTANT_NAME_RE = re.compile(r"[A-Z][A-Z_0-9]*")
+_TYPE_NAME_RE = re.compile(r"[A-Z].*[a-z]")
 
 
 def _tag_tokens(highlighted: str) -> str:
@@ -545,6 +549,10 @@ def _tag_tokens(highlighted: str) -> str:
         in_params = bool(frames) and frames[-1] == "def" or lambda_depth == len(frames)
         if cls == "n" and in_params and prev[1] in ("(", ",", "*", "**", "lambda"):
             tok[0] = "n pa"
+        elif cls == "n" and _CONSTANT_NAME_RE.fullmatch(text):
+            tok[0] = "n no"
+        elif cls == "n" and _TYPE_NAME_RE.match(text):
+            tok[0] = "n ty"
         elif cls == "o" and text == ".":
             tok[0] = "p"
         elif cls == "o" and text.startswith("=") and not text.startswith("=="):
@@ -566,7 +574,7 @@ def _tag_tokens(highlighted: str) -> str:
         elif cls == "p pb":
             for j, char in enumerate(text):
                 if char in "([{":
-                    if j == 0 and toks[i - 1] is prev and prev[0] == "n" and char == "(":
+                    if j == 0 and toks[i - 1] is prev and prev[0] in _NAME_CLASSES and char == "(":
                         prev[0] = "n ct" if prev[1][:1].isupper() else "n fc"
                     callee = text[j - 1] in ")]" if j else toks[i - 1] is prev and (prev[0] in _CALLEE_CLASSES or prev[1][-1:] in ")]")
                     frames.append("def" if pending_def and char == "(" else "call" if char == "(" and callee else "")
@@ -615,6 +623,8 @@ _TOKEN_CLASSES: tuple[tuple[str, str, str | None], ...] = (
     ("klo", "klo", "k"),
     ("kex", "kex", "k"),
     ("kco", "kco", "k"),
+    ("no", "no", "n"),
+    ("ty", "ty", "n"),
 )
 _TOKEN_KEYS = frozenset(key for key, _, _ in _TOKEN_CLASSES)
 _AUTO_TOKENS = {
@@ -641,6 +651,8 @@ def pygments_css() -> str:
         f":root{{{_AUTO_TOKENS['light']};--hl-c:var(--muted)}}"
         f"@media(prefers-color-scheme:dark){{:root{{{_AUTO_TOKENS['dark']}}}}}"
         + "".join(_token_rule(*entry) for entry in _TOKEN_CLASSES)
+        # a constructor def keeps the function color when nothing sets a constructor one
+        + _token_rule("ct", "fm.ct", "nf")
     )
 
 

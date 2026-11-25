@@ -579,6 +579,12 @@ class TestTheme(unittest.TestCase):
         self.assertNotIn('class="o">.<', out)
         deco = render.highlight_code("@lru_cache(maxsize=None)\ndef f(): pass")
         self.assertIn('<span class="n pa">maxsize</span>', deco)
+        names = render.highlight_code("from openai import OpenAI\nURL = 1\nc = OpenAI(base_url=URL)")
+        self.assertEqual(
+            re.findall(r'<span class="n (\w+)">(\w+)</span>', names),
+            [("ty", "OpenAI"), ("no", "URL"), ("ct", "OpenAI"), ("pa", "base_url"), ("no", "URL")],
+        )
+        self.assertIn(".codehilite .fm.ct{color:var(--hl-ct,var(--hl-nf))", render.pygments_css())
         lines = render.highlight_code("x = '''a\nb'''\nf(x)", first_line=0)
         self.assertEqual(lines.count('class="ln"'), 3)
         self.assertIn('<span class="n fc">f</span>', lines)
