@@ -290,6 +290,36 @@ describe("M.open / M.close regressions", function()
     assert.is_true(requests[4].fields.follow)
   end)
 
+  it("tells the page about a new sync mode from another window", function()
+    local bufnr = make_buffer({ "# %%", "a = 1", "b = 2" }, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    local nb_win = vim.api.nvim_get_current_win()
+    vim.cmd("vsplit")
+    vim.cmd("enew")
+    local other_win = vim.api.nvim_get_current_win()
+    requests = {}
+
+    M.set_sync("forward")
+    assert.are.equal(1, #requests)
+    assert.are.same({ 0, 2 }, { requests[1].fields.index, requests[1].fields.line })
+    assert.is_nil(requests[1].fields.follow)
+    M.set_sync("both")
+    assert.are.equal(2, #requests)
+    assert.is_true(requests[2].fields.follow)
+
+    -- a scroll in the page moves the notebook window, a click also focuses it
+    last_start_opts.on_event({ type = "preview_line", source = "scroll", index = 0, line = 0, ratio = 0.5 })
+    assert.are.equal(1, vim.api.nvim_win_get_cursor(nb_win)[1])
+    assert.are.equal(other_win, vim.api.nvim_get_current_win())
+    last_start_opts.on_event({ type = "preview_line", source = "click", index = 0, line = 2, ratio = 0.5 })
+    assert.are.equal(3, vim.api.nvim_win_get_cursor(nb_win)[1])
+    assert.are.equal(nb_win, vim.api.nvim_get_current_win())
+    vim.api.nvim_win_close(other_win, true)
+    assert.are.equal(bufnr, vim.api.nvim_get_current_buf())
+  end)
+
   it("flushes sync_now before dag_query in run_affected, run_slice, deps, audit", function()
     local lines = { "# %%", "a = 1", "# %%", "b = 2", "# %%", "c = a + 3" }
     make_buffer(lines, vim.fn.tempname() .. ".ipynb")

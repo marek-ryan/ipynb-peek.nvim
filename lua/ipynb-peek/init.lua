@@ -770,19 +770,23 @@ local function send_cursor(bufnr, win, from)
   client.request("cursor", fields)
 end
 
+--- The current window if it shows the notebook, else the first one that does.
+local function notebook_win(bufnr)
+  local win = vim.api.nvim_get_current_win()
+  if vim.api.nvim_win_get_buf(win) == bufnr then
+    return win
+  end
+  win = vim.fn.bufwinid(bufnr)
+  return win ~= -1 and win or nil
+end
+
 local function follow_preview(bufnr, decoded)
   local mode = vim.api.nvim_get_mode()
   if sync_mode() ~= "both" or mode.mode ~= "n" or mode.blocking or type(decoded.index) ~= "number" then
     return
   end
-  local win = vim.api.nvim_get_current_win()
-  if vim.api.nvim_win_get_buf(win) ~= bufnr then
-    win = vim.fn.bufwinid(bufnr)
-    if win == -1 then
-      return
-    end
-  end
-  if not cells.place_line(win, bufnr, decoded.index, decoded.line, decoded.tail, decoded.ratio) then
+  local win = notebook_win(bufnr)
+  if not win or not cells.place_line(win, bufnr, decoded.index, decoded.line, decoded.tail, decoded.ratio) then
     return
   end
   if decoded.source == "click" and vim.api.nvim_get_current_win() ~= win then
@@ -1089,8 +1093,9 @@ function M.set_sync(mode)
   end
   M.config.line_sync = mode
   local bufnr = session.bufnr
-  if is_session_buf_live(bufnr) and vim.api.nvim_get_current_buf() == bufnr then
-    send_cursor(bufnr, vim.api.nvim_get_current_win())
+  local win = is_session_buf_live(bufnr) and notebook_win(bufnr)
+  if win then
+    send_cursor(bufnr, win)
   end
 end
 
