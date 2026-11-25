@@ -6,8 +6,8 @@ IPYNB_PEEK_PYTHON: kernel/server python (needs jupyter_client, ipykernel; matplo
 SYNC_CHECK_DIR: work dir (default: a fresh temp dir). CHROMIUM: browser binary (default: chromium).
 IPYNB_PEEK_ROOT: plugin checkout to test (default: this one). SYNC_CHECK_LINE_SYNC=0: cell-level sync
 (run the reader phase only). Exits 1 when a check fails.
-Phases: positions typings kernel motions reload present reader follow steady modes click bands refused.
-The last six drive the page as a reader (wheel, clicks) and check that nvim follows.
+Phases: positions typings kernel motions reload present reader follow steady modes click bands refused focus.
+The last seven drive the page as a reader (wheel, clicks) and check that nvim follows.
 """
 import base64
 import json
@@ -181,7 +181,7 @@ def js(expr):
 # Records page scroll changes, reader actions the page posts and cursor events it receives.
 REC = """(()=>{const R=window.__rec={s:[],last:scrollY,posts:[],cur:[]};
 (function loop(){const y=scrollY;if(y!==R.last){R.s.push([Date.now(),y]);R.last=y;}requestAnimationFrame(loop);})();
-const f=window.fetch;window.fetch=(u,o)=>{try{const b=JSON.parse(o.body);if(b.action=='scroll'||b.action=='click')R.posts.push([Date.now(),b])}catch(e){}return f(u,o)};
+const f=window.fetch;window.fetch=(u,o)=>{try{const b=JSON.parse(o.body);if(['scroll','click','focus'].includes(b.action))R.posts.push([Date.now(),b])}catch(e){}return f(u,o)};
 const y=self.Y;if(y)self.Y=d=>{d&&R.cur.push([Date.now(),d.from||'',d.index,d.line]);return y(d)};
 return typeof self.Y})()"""
 
@@ -849,10 +849,79 @@ try:
         check(not res["off"]["nvim_moved"] and not res["off"]["posts"] and not res["off"]["marked"], "modes: off followed or marked")
         check(res["both"]["nvim_moved"], "modes: both did not follow")
 
+    def double_click_at(x, y):
+        for n in (1, 2):
+            cdp("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", buttons=1, clickCount=n)
+            cdp("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", buttons=0, clickCount=n)
+
+    def focus():
+        # a double click moves nvim like a click and makes the notebook window current under
+        # every line_sync; an output stands for its cell's first code line, a link does nothing
+        decorate()
+        nv.exec_lua("""_G.focused = {}
+            vim.api.nvim_create_autocmd("User", { pattern = "IpynbPeekFocus", callback = function(ev)
+              table.insert(_G.focused, { ev.data.cell, ev.data.line, vim.api.nvim_get_current_buf() == ev.data.bufnr })
+            end })""")
+        js("addEventListener('click',e=>e.target.closest('a[href]')&&e.preventDefault(),true)")
+        find = """(function(sel,txt){const e=[...document.querySelectorAll(sel)].find(e=>e.textContent.includes(txt));
+            if(!e)return null;const r=e.getBoundingClientRect();return [r.left,r.right,r.top,r.bottom]})(%s,%s)"""
+        # mode, target, selector, text in it, line nvim should land on (None: stays), line to start from
+        first = starts[1] + 1
+        cases = [("both", "code line", "#cell-1 .ln", "y = x * 5 +", ln("y = x * 5 +"), ln("def step_07(x)")),
+                 ("forward", "code line", "#cell-1 .ln", "y = x * 6 +", ln("y = x * 6 +"), ln("def step_04(x)")),
+                 ("off", "code line", "#cell-1 .ln", "y = x * 7 +", ln("y = x * 7 +"), ln("def step_05(x)")),
+                 ("both", "markdown bullet", "#cell-3 li", "tok10", ln("tok10"), ln("tok07")),
+                 ("both", "stream output", "#cell-1 .cell-outputs", "done", first, ln('print("done")')),
+                 ("both", "plot link", "#cell-2 .cell-outputs img", "", None, ln("print('plotted')"))]
+        nb_win = nv.eval("win_getid()")
+        nv.command("belowright vsplit | enew")
+        other = nv.eval("win_getid()")
+        for mode, label, sel, txt, want, setup in cases:
+            label = f"double click {label}, {mode}"
+            nv.command(f"IpynbPeekSync {mode}")
+            nv.command(f"call win_gotoid({nb_win})")
+            move("focus setup", f"{setup}Gzz", record=False)
+            nv.command(f"call win_gotoid({other})")
+            time.sleep(1.1)
+            r = js(find % (json.dumps(sel), json.dumps(txt)))
+            if r is None:
+                check(False, f"{label}: element not found")
+                continue
+            before, seen, y0 = nv.eval(f"line('.', {nb_win})"), len(nv.exec_lua("return _G.focused")), js("scrollY")
+            reset_counts()
+            x, y = r[0] + 8, (r[2] + min(r[3], r[2] + 40)) / 2
+            double_click_at(x, y)
+            time.sleep(0.6)
+            got = nv.exec_lua("return _G.focused")[seen:]
+            posts = json.loads(js("JSON.stringify(__rec.posts)"))
+            sent = nv.exec_lua("return _G.sent_cursor")
+            res = {"before": before, "after": nv.eval(f"line('.', {nb_win})"), "current_is_notebook": nv.eval("win_getid()") == nb_win,
+                   "events": got, "actions": [p[1]["action"] for p in posts], "sent": sent,
+                   "page_moved_px": round(js("scrollY") - y0, 1), "selected": js("getSelection().toString()")}
+            res.update(counts())
+            out(label, res)
+            if want is None:
+                check(not posts and not got and res["after"] == before, f"{label}: the link asked nvim to move")
+                check(not res["current_is_notebook"], f"{label}: the link focused the notebook")
+                continue
+            check(res["after"] == want, f"{label}: nvim at {res['after']}, wanted {want}")
+            check(res["current_is_notebook"], f"{label}: the notebook window is not current")
+            check(len(got) == 1 and got[0][1] == want and got[0][2], f"{label}: IpynbPeekFocus {got}")
+            check(res["actions"] == (["click", "focus"] if mode == "both" and want != first else ["focus"]),
+                  f"{label}: posted {res['actions']}")
+            # the first click and the double click land on the same line: nvim moves once
+            check(len({tuple(c[1:]) for c in sent}) == 1, f"{label}: nvim jumped twice {sent}")
+            check(abs(res["page_moved_px"]) <= 1, f"{label}: the page scrolled")
+            check(not res["selected"], f"{label}: the double click left a selection")
+            # cell-level sync sends no line, so there is no echo to flag
+            check(mode == "off" or res["page_cursor_unflagged"] == 0, f"{label}: unflagged echo")
+        nv.command("IpynbPeekSync both")
+        nv.command(f"call win_gotoid({nb_win}) | only")
+
     if not LINE_SYNC:
         ONLY = {"reader"}
     for fn in (positions, typings, kernel, motions, reload, present, reader, drain_posts, follow, steady, modes, click, bands,
-               refused):
+               refused, focus):
         if ONLY and fn.__name__ not in ONLY:
             continue
         if fn is drain_posts:
