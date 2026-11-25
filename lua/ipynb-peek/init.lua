@@ -11,6 +11,7 @@ local session = require("ipynb-peek.session")
 local runtime = require("ipynb-peek.runtime")
 local textobjects = require("ipynb-peek.textobjects")
 local float = require("ipynb-peek.float")
+local theme = require("ipynb-peek.theme")
 
 local function plugin_root()
   local source = debug.getinfo(1, "S").source
@@ -32,6 +33,13 @@ M.config = {
   sync_debounce_ms = 150,
   startup_timeout_ms = 10000,
   inline_status = true,
+  --- "auto": the page follows the browser's light/dark setting; "nvim": it takes
+  --- its colors from the colorscheme and follows :colorscheme changes.
+  theme = "auto",
+  --- Colors for theme = "nvim": `bg` fills in when Normal has no background (a
+  --- transparent colorscheme), other keys are forced; `dark`/`light` subtables
+  --- apply on that background only.
+  theme_colors = {},
   --- "default" (vim.ui.open), "app" (own window in brave/chromium/google-chrome),
   --- command table like { "surf" } or { "chromium", "--app={url}" } ("{url}" is
   --- replaced, otherwise the URL is appended), or false (headless/SSH).
@@ -77,6 +85,14 @@ function M.setup(opts)
     opts = vim.tbl_extend("force", opts, { markdown = { enable = opts.markdown } })
   end
   M.config = vim.tbl_deep_extend("force", M.config, opts)
+  local colors, bad = theme.clean(M.config.theme_colors)
+  M.config.theme_colors = colors
+  if #bad > 0 then
+    vim.notify(
+      "[ipynb-peek] theme_colors: ignoring " .. table.concat(bad, ", ") .. ' (expected "#rrggbb")',
+      vim.log.levels.WARN
+    )
+  end
   ipynb.setup_autocmds()
   if M.config.markdown and M.config.markdown.enable then
     require("ipynb-peek.markdown").setup(M.config.markdown)
@@ -119,6 +135,26 @@ local function schedule_render(bufnr, delay)
     end)
   end)
 end
+
+local function send_theme()
+  if M.config.theme ~= "nvim" or not session.is_active() then
+    return
+  end
+  local lang = vim.bo[session.bufnr].filetype
+  client.request("theme", theme.collect(M.config.theme_colors, lang ~= "" and lang or nil), function(decoded)
+    if not decoded.ok then
+      vim.notify("[ipynb-peek] theme error: " .. tostring(decoded.error), vim.log.levels.ERROR)
+    end
+  end)
+end
+
+-- scheduled so plugins that redefine their groups on ColorScheme go first
+vim.api.nvim_create_autocmd("ColorScheme", {
+  group = aug,
+  callback = function()
+    vim.schedule(send_theme)
+  end,
+})
 
 local function send_sync_payload(bufnr)
   if not is_session_buf_live(bufnr) then
@@ -983,6 +1019,7 @@ function M.open()
       return
     end
     stop_startup_timer()
+    send_theme()
     browser.open(server.url, M.config.browser, M.config)
     warn_if_unparseable(cells.parse(bufnr))
     schedule_render(bufnr, 0)

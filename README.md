@@ -46,6 +46,8 @@ require("ipynb-peek").setup({
   sync_debounce_ms = 150,
   startup_timeout_ms = 10000,
   inline_status = true,      -- sign-column icons (● ✓ ✗ ~) + virtual text ("[2] 0.4s  ⚠ stale (← #1: lr)")
+  theme = "auto",            -- "nvim": page and code colors from the colorscheme (see below)
+  theme_colors = {},         -- theme = "nvim" colors, e.g. { bg = "#1e2127" } for a transparent Normal
   browser = "default",       -- "default" (vim.ui.open), "app" (own window), { "surf" } or { "chromium", "--app={url}" } (custom command), or false (headless/SSH)
   app_browser = nil,         -- executable for browser = "app"; nil picks brave, chromium or google-chrome
   copy_url = false,          -- with browser = false, also copy the URL over OSC 52 (works through SSH)
@@ -172,6 +174,14 @@ The preview follows the cursor line, not only its cell. The line (code) or block
 `python/sync.js` adds eased scrolling, interpolation inside paragraphs and between anchors, a highlight on the cursor line, and a one-second hands-off after you scroll the page yourself. Delete it and the page falls back to the plain jump.
 
 With `line_sync = "both"` (the default) the sync also runs the other way. Scroll the page and the line at the cursor's height in the Neovim window becomes the cursor line, at the same height. Click a code line or markdown block and the cursor jumps there, at the height you clicked as far as `scrolloff` allows. Clicks on links, buttons and outputs and text selections are left alone, and a double click moves the cursor once, on its first click. Any scroll the page did not make itself counts as yours, so a find-in-page jump moves the cursor too. The cursor only follows in normal mode. `:IpynbPeekSync off|forward|both` switches the mode for the session.
+
+### Theme
+
+With `theme = "nvim"` the preview takes its colors from the colorscheme: background and text from `Normal`, code tokens from the treesitter and syntax groups (`@keyword`, `@string`, `@function.builtin`, `Comment`...), markdown headings from `@markup.heading.N.markdown`, plus the matching light or dark scrollbars from `background`. A `:colorscheme` change repaints the open page, and exports keep the colors.
+
+Pygments token classes map onto the groups. Where pygments is coarser than treesitter the page tags the tokens itself: brackets, calls and constructors, parameters and keyword arguments, `.`, `None`, `as` in imports and the keyword kinds (`@keyword.function`, `@keyword.return`, `@keyword.conditional`...). Captures that need the syntax tree, such as a base class (`@type`) or a parameter used in the body, still show as plain names.
+
+A transparent colorscheme leaves `Normal` without a background. The page then uses a stock dark (or light) one; `theme_colors = { bg = "#rrggbb" }` sets it to match your terminal, and only fills in while `Normal` has no background of its own. Every other palette key is forced: `fg`, `surface`, `code_bg`, `border`, `muted`, `accent`, `link`, `h1`-`h6` and the pygments classes (`k`, `s`, `c`, `nf`...). Put keys under `dark = {...}` or `light = {...}` to apply them on that `background` only. Values must be `"#rrggbb"`; others are dropped with a warning.
 
 ## Commands & Motions
 
