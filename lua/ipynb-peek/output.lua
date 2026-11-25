@@ -14,6 +14,7 @@ local MIN_WIDTH = 20
 local FALLBACK_WIDTH = 80
 local REDRAW_DELAY_MS = 40
 local UTF8_CHAR = "[%z\1-\127\194-\244][\128-\191]*"
+local UTF8_AT = "^" .. UTF8_CHAR
 local IMAGE_ORDER = { "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml" }
 
 local HL = {
@@ -108,11 +109,11 @@ local function add_text(out, text, hl)
   if text:sub(-1) == "\n" then
     text = text:sub(1, -2)
   end
-  for line in (text .. "\n"):gmatch("(.-)\n") do
+  for _, line in ipairs(vim.split(text, "\n", { plain = true })) do
     if not plain then
       line = settle(line)
-    elseif line:find("%s$") then
-      line = line:gsub("%s+$", "")
+    elseif line:byte(-1) == 32 then
+      line = line:gsub(" +$", "")
     end
     out[#out + 1] = { line, hl }
   end
@@ -272,43 +273,125 @@ local function strwidth(text)
   return text:find("[\128-\255]") and vim.api.nvim_strwidth(text) or #text
 end
 
+--- Last byte and display width of the character starting at byte {at}.
+local function char_at(text, at)
+  local _, last = text:find(UTF8_AT, at)
+  if not last or last == at then
+    return at, 1
+  end
+  return last, vim.api.nvim_strwidth(text:sub(at, last))
+end
+
 --- Splits {text} into rows of at most {width} cells, breaking at the last
 --- space that fits and inside words only when one is longer than a row.
-function M.wrap(text, width)
-  if strwidth(text) <= width then
+--- With {limit}, stops after that many rows and also returns an estimate of
+--- the rows the rest of the text would take, if any is left.
+function M.wrap(text, width, limit)
+  local ascii = not text:find("[\128-\255]")
+  if (ascii and #text or vim.api.nvim_strwidth(text)) <= width then
     return { text }
   end
-  local chars, widths = {}, {}
-  local ascii = not text:find("[\128-\255]")
-  for ch in text:gmatch(UTF8_CHAR) do
-    chars[#chars + 1] = ch
-    widths[#widths + 1] = ascii and 1 or vim.api.nvim_strwidth(ch)
-  end
-  local rows, first, n = {}, 1, #chars
+  local rows, first, n = {}, 1, #text
   while first <= n do
-    local used, last, space, seen_text = 0, first - 1, nil, false
-    while last < n and used + widths[last + 1] <= width do
-      last = last + 1
-      used = used + widths[last]
-      if chars[last] ~= " " then
-        seen_text = true
-      elseif seen_text then
-        space = last
+    if limit and #rows >= limit then
+      local rest = ascii and n - first + 1 or vim.api.nvim_strwidth(text:sub(first))
+      return rows, math.max(1, math.ceil(rest / width))
+    end
+    local last
+    if ascii then
+      last = math.min(n, first + width - 1)
+    else
+      local used = 0
+      last = first - 1
+      while last < n do
+        local char_end, char_width = char_at(text, last + 1)
+        if used + char_width > width then
+          break
+        end
+        used = used + char_width
+        last = char_end
       end
     end
     local stop = last
     if last < first then
-      stop = first
-    elseif last < n and chars[last + 1] ~= " " and space then
-      stop = space - 1
+      stop = char_at(text, first)
+    elseif last < n and text:byte(last + 1) ~= 32 then
+      local space = text:sub(first, last):match("^ *[^ ].*() ")
+      if space then
+        stop = first + space - 2
+      end
     end
-    rows[#rows + 1] = (table.concat(chars, "", first, stop):gsub("%s+$", ""))
-    first = stop + 1
-    while first <= n and chars[first] == " " do
-      first = first + 1
-    end
+    rows[#rows + 1] = (text:sub(first, stop):gsub("%s+$", ""))
+    first = text:find("[^ ]", stop + 1) or n + 1
   end
   return rows
+end
+
+--- Rows a line not wrapped for display would take, from its display width.
+local function row_estimate(text, width)
+  if #text <= width then
+    return 1
+  end
+  return math.max(1, math.ceil(strwidth(text) / width))
+end
+
+--- The first {limit} rows of {lines} wrapped to {width}, and an estimate of
+--- the rows left out. Only text that can show is wrapped.
+local function head_rows(lines, width, limit)
+  local rows, hidden = {}, 0
+  for _, line in ipairs(lines) do
+    if #rows >= limit then
+      hidden = hidden + row_estimate(line[1], width)
+    else
+      local wrapped, more = M.wrap(line[1], width, limit - #rows)
+      for _, text in ipairs(wrapped) do
+        rows[#rows + 1] = { text, line[2] }
+      end
+      hidden = hidden + (more or 0)
+    end
+  end
+  return rows, hidden
+end
+
+--- The last rows {text} wraps to, at most {limit} of them, and an estimate of
+--- the rows before them. A long line wraps only a slice of its end, so its
+--- breaks can fall elsewhere than in a wrap from the start of the line.
+local function last_rows(text, width, limit)
+  local from = #text - (limit + 1) * width * 4
+  if from > 1 then
+    from = text:find("[^\128-\191]", from) or from
+    local rows = M.wrap(text:sub(from), width)
+    if #rows > limit then
+      local hidden = row_estimate(text:sub(1, from - 1), width) + #rows - limit
+      return vim.list_slice(rows, #rows - limit + 1), hidden
+    end
+  end
+  local rows = M.wrap(text, width)
+  local keep = math.min(#rows, limit)
+  return vim.list_slice(rows, #rows - keep + 1), #rows - keep
+end
+
+--- The last {limit} rows of {lines} wrapped to {width}, and an estimate of the
+--- rows left out.
+local function tail_rows(lines, width, limit)
+  local reversed, hidden = {}, 0
+  for i = #lines, 1, -1 do
+    local line = lines[i]
+    if #reversed >= limit then
+      hidden = hidden + row_estimate(line[1], width)
+    else
+      local rows, before = last_rows(line[1], width, limit - #reversed)
+      for r = #rows, 1, -1 do
+        reversed[#reversed + 1] = { rows[r], line[2] }
+      end
+      hidden = hidden + before
+    end
+  end
+  local rows = {}
+  for i = #reversed, 1, -1 do
+    rows[#rows + 1] = reversed[i]
+  end
+  return rows, hidden
 end
 
 local function chunks(row)
@@ -320,20 +403,17 @@ end
 
 --- virt_lines for {parts} wrapped to {width}. Past {max_lines} rows the block
 --- keeps the first rows, or an error's last ones (where the error itself is),
---- and ends in a "... N more lines" row that names {hint}.
+--- and ends in a "... N more lines" row that names {hint}. Each part wraps
+--- only the rows it could show, so output far over the cap stays cheap.
 function M.virt_lines(parts, width, max_lines, hint)
   local wrapped, total, error_total = {}, 0, 0
   for i, part in ipairs(parts) do
-    local rows = {}
-    for _, line in ipairs(part.lines) do
-      for _, text in ipairs(M.wrap(line[1], width)) do
-        rows[#rows + 1] = { text, line[2] }
-      end
-    end
+    local collect = part.kind == "error" and tail_rows or head_rows
+    local rows, hidden = collect(part.lines, width, max_lines)
     wrapped[i] = rows
-    total = total + #rows
+    total = total + #rows + hidden
     if part.kind == "error" then
-      error_total = error_total + #rows
+      error_total = error_total + #rows + hidden
     end
   end
   if total == 0 then

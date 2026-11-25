@@ -185,6 +185,16 @@ describe("output.wrap", function()
     assert.are.same({ "éé éé", "éé" }, output.wrap("éé éé éé", 5))
     assert.are.same({ "日本", "語" }, output.wrap("日本語", 4))
   end)
+
+  it("stops at a row limit and estimates the rows left", function()
+    local rows, more = output.wrap(string.rep("x", 100), 20, 2)
+    assert.are.same({ string.rep("x", 20), string.rep("x", 20) }, rows)
+    assert.are.equal(3, more)
+    assert.is_nil(select(2, output.wrap(string.rep("x", 40), 20, 2)))
+    rows, more = output.wrap(string.rep("日本 ", 20), 10, 1)
+    assert.are.same({ "日本 日本" }, rows)
+    assert.are.equal(9, more)
+  end)
 end)
 
 describe("output.virt_lines", function()
@@ -226,6 +236,49 @@ describe("output.virt_lines", function()
       { "│ word word word word", "│ word word word word", "│ ... 3 more lines: x" },
       vim.tbl_map(row_text, virt)
     )
+  end)
+end)
+
+describe("output.virt_lines on output far over the cap", function()
+  local real_wrap = output.wrap
+  local wrapped_rows
+
+  before_each(function()
+    wrapped_rows = 0
+    output.wrap = function(...)
+      local rows, more = real_wrap(...)
+      wrapped_rows = wrapped_rows + #rows
+      return rows, more
+    end
+  end)
+
+  after_each(function()
+    output.wrap = real_wrap
+  end)
+
+  it("wraps only the rows it shows", function()
+    local line = { string.rep("x", 80 * 1000), "IpynbPeekOutput" }
+    local virt = output.virt_lines({ { lines = { line, line } } }, 80, 5, "x")
+    assert.are.equal(5, #virt)
+    assert.are.equal("│ " .. string.rep("x", 80), row_text(virt[4]))
+    assert.are.equal("│ ... 1996 more lines: x", row_text(virt[5]))
+    assert.is_true(wrapped_rows <= 5)
+  end)
+
+  it("wraps only the end of a long error line", function()
+    local message = string.rep("word ", 20000) .. "the end"
+    local part = {
+      kind = "error",
+      lines = { { "Traceback", "IpynbPeekOutputError" }, { message, "IpynbPeekOutputError" } },
+    }
+    local virt = output.virt_lines({ part }, 80, 5, "x")
+    assert.are.equal(5, #virt)
+    for i = 1, 4 do
+      assert.is_true(vim.api.nvim_strwidth(virt[i][2][1]) <= 80)
+    end
+    assert.is_truthy(row_text(virt[4]):match("end$"))
+    assert.is_truthy(row_text(virt[5]):match("^│ %.%.%. %d+ more lines: x$"))
+    assert.is_true(wrapped_rows < #real_wrap(message, 80) / 10)
   end)
 end)
 

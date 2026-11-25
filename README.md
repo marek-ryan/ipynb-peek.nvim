@@ -216,7 +216,8 @@ and the buffer text and the saved file never change.
   `IpynbPeekOutputError`, `IpynbPeekOutputHeading`, `IpynbPeekOutputCode`,
   `IpynbPeekOutputPlaceholder` and `IpynbPeekOutputMore`.
 - Opening a 1.2 MB notebook of 200 cells, 150 of them with outputs, takes about
-  31 ms instead of 14 ms.
+  27 ms instead of 14 ms. Only the rows a block can show are wrapped, so a
+  1.3 MB output line re-wraps on a resize in under 20 ms.
 
 ### Scroll sync
 
