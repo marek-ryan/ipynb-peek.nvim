@@ -229,6 +229,7 @@ When you need a guaranteed clean-slate check, run `:IpynbPeekRestartKernel` + `:
 make testlua   # Neovim headless plenary.nvim tests
 make testpy    # Python stdlib unit & HTTP/SSE/stdio tests
 make teste2e   # Real ipykernel end-to-end execution + DAG tests
+make testsync  # Scroll sync in headless Chromium (uv, chromium; PYTHON needs jupyter_client)
 ```
 
 ## License

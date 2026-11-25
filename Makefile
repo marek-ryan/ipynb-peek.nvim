@@ -1,7 +1,7 @@
 PLENARY_DIR := .tests/plenary.nvim
 PYTHON ?= python3
 
-.PHONY: test testdeps testlua testpy teste2e
+.PHONY: test testdeps testlua testpy teste2e testsync
 
 testdeps:
 	@if [ ! -d $(PLENARY_DIR) ] && [ ! -d "$$HOME/.local/share/nvim/lazy/plenary.nvim" ]; then \
@@ -17,5 +17,10 @@ testpy:
 
 teste2e:
 	IPYNB_PEEK_RUN_E2E=1 $(PYTHON) -m unittest python/tests/test_e2e.py -v
+
+# scroll sync in headless chromium; needs uv, chromium and a python with jupyter_client
+testsync:
+	IPYNB_PEEK_PYTHON=$(PYTHON) uv run -q --no-project --with pynvim --with websockets \
+		python dev/sync-check/drive.py
 
 test: testlua testpy
