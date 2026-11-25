@@ -1,8 +1,9 @@
 --- Cell outputs drawn under their code cells as virtual lines: text, markdown,
---- errors, and one-line stand-ins for images and HTML. The outputs come from
---- the notebook state ipynb.lua keeps; buffer text and the saved file are
---- untouched.
+--- errors, PNG images where the terminal can show them (image.lua), and
+--- one-line stand-ins for the rest. The outputs come from the notebook state
+--- ipynb.lua keeps; buffer text and the saved file are untouched.
 local cells = require("ipynb-peek.cells")
+local image = require("ipynb-peek.image")
 local runtime = require("ipynb-peek.runtime")
 local session = require("ipynb-peek.session")
 local uv = vim.uv or vim.loop
@@ -52,7 +53,7 @@ local HL_LINKS = {
   [HL.more] = "Comment",
 }
 
-local opts = { enable = false, max_lines = 12 }
+local opts = { enable = false, max_lines = 12, images = "placeholder", image_lines = 20 }
 local open_hint = ":IpynbPeekOutputOpen"
 local buffers = {}
 local next_id = 0
@@ -189,8 +190,7 @@ local function png_size(data)
   return u32(17), u32(21)
 end
 
---- Lines that stand in for an image output, as { text, hl_group } pairs. An
---- inline image backend replaces this function.
+--- Lines that stand in for an image output, as { text, hl_group } pairs.
 function M.image_lines(mime, data)
   local label = mime
   if mime == "image/png" then
@@ -252,11 +252,12 @@ local function pick(data)
 end
 
 --- nbformat outputs as display parts, one per output with something to show:
---- { lines = { { text, hl_group }, ... }, kind = "error" | "markdown" | nil }.
+--- { lines = { { text, hl_group }, ... }, kind = "error" | "markdown" | "image"
+--- | nil }. An image part also has image = { mime, data, meta }.
 function M.format_outputs(outputs)
   local parts = {}
   for _, output in ipairs(type(outputs) == "table" and outputs or {}) do
-    local lines, kind = {}, nil
+    local lines, kind, img = {}, nil, nil
     local otype = type(output) == "table" and output.output_type or nil
     if otype == "stream" then
       add_text(lines, join(output.text), output.name == "stderr" and HL.stderr or HL.text)
@@ -283,7 +284,10 @@ function M.format_outputs(outputs)
         kind = "markdown"
         add_markdown(lines, join(output.data[mime]))
       elseif mime and vim.startswith(mime, "image/") then
+        kind = "image"
         vim.list_extend(lines, M.image_lines(mime, output.data[mime]))
+        local meta = type(output.metadata) == "table" and output.metadata[mime] or nil
+        img = { mime = mime, data = output.data[mime], meta = meta }
       elseif mime == "text/plain" then
         add_text(lines, join(output.data[mime]), HL.text)
       elseif mime then
@@ -292,7 +296,7 @@ function M.format_outputs(outputs)
       end
     end
     if #lines > 0 then
-      parts[#parts + 1] = { lines = lines, kind = kind }
+      parts[#parts + 1] = { lines = lines, kind = kind, image = img }
     end
   end
   return parts
@@ -436,20 +440,27 @@ end
 --- is still coming in. A row naming {hint} stands where the rows left out are:
 --- "... N more lines" after kept rows, "... N earlier lines" above them. Each
 --- part wraps only the rows it could show, so output far over the cap stays
---- cheap.
-function M.virt_lines(parts, width, max_lines, hint, follow)
-  local wrapped, from_end, sizes, total, end_total = {}, {}, {}, 0, 0
+--- cheap. {image_rows}, if given, returns the virt_lines of an image part, or
+--- nil to show its placeholder line; those rows are shown whole and are not
+--- counted against {max_lines}.
+function M.virt_lines(parts, width, max_lines, hint, follow, image_rows)
+  local wrapped, pictures, from_end, sizes, total, end_total = {}, {}, {}, {}, 0, 0
   for i, part in ipairs(parts) do
     from_end[i] = follow == true or part.kind == "error"
-    local rows, hidden = (from_end[i] and tail_rows or head_rows)(part.lines, width, max_lines)
-    wrapped[i] = rows
-    sizes[i] = #rows + hidden
-    total = total + sizes[i]
-    if from_end[i] then
-      end_total = end_total + sizes[i]
+    pictures[i] = part.image and image_rows and image_rows(part) or nil
+    if pictures[i] then
+      wrapped[i], sizes[i] = {}, 0
+    else
+      local rows, hidden = (from_end[i] and tail_rows or head_rows)(part.lines, width, max_lines)
+      wrapped[i] = rows
+      sizes[i] = #rows + hidden
+      total = total + sizes[i]
+      if from_end[i] then
+        end_total = end_total + sizes[i]
+      end
     end
   end
-  if total == 0 then
+  if total == 0 and next(pictures) == nil then
     return nil
   end
 
@@ -480,26 +491,31 @@ function M.virt_lines(parts, width, max_lines, hint, follow)
   -- Rows left out follow the kept rows of a part read from the start and
   -- precede those of a part read from the end. Adjacent ones make one gap;
   -- with several gaps the row goes last.
-  local virt, gap, gaps = {}, nil, 0
+  local virt, shown, gap, gaps = {}, 0, nil, 0
   local function leave_out(n)
     if n > 0 and gap ~= #virt + 1 then
       gap, gaps = #virt + 1, gaps + 1
     end
   end
   for i, rows in ipairs(wrapped) do
-    local first = 1
-    if from_end[i] then
-      leave_out(sizes[i] - take[i])
-      first = #rows - take[i] + 1
-    end
-    for r = first, first + take[i] - 1 do
-      virt[#virt + 1] = chunks(rows[r])
-    end
-    if not from_end[i] then
-      leave_out(sizes[i] - take[i])
+    if pictures[i] then
+      vim.list_extend(virt, pictures[i])
+    else
+      local first = 1
+      if from_end[i] then
+        leave_out(sizes[i] - take[i])
+        first = #rows - take[i] + 1
+      end
+      for r = first, first + take[i] - 1 do
+        virt[#virt + 1] = chunks(rows[r])
+      end
+      shown = shown + take[i]
+      if not from_end[i] then
+        leave_out(sizes[i] - take[i])
+      end
     end
   end
-  local hidden = total - #virt
+  local hidden = total - shown
   if hidden > 0 then
     if gaps > 1 then
       gap = #virt + 1
@@ -516,9 +532,32 @@ local function line_cap()
   return math.max(1, math.floor(n))
 end
 
+local function image_cap()
+  local n = tonumber(opts.image_lines) or 20
+  return math.max(1, math.floor(n))
+end
+
 local function set_highlights()
   for name, link in pairs(HL_LINKS) do
     vim.api.nvim_set_hl(0, name, { link = link, default = true })
+  end
+  image.set_highlights()
+end
+
+--- image_rows for virt_lines: the placeholder grid of each image {bufnr} can
+--- show at {width}, with the image keys collected in {keys}.
+local function image_rows(bufnr, width, keys)
+  return function(part)
+    local img = image.grid(bufnr, part.image, width, image_cap())
+    if not img then
+      return nil
+    end
+    keys[#keys + 1] = img.key
+    local rows = {}
+    for r, text in ipairs(img.lines) do
+      rows[r] = { { GUTTER, HL.gutter }, { text, img.hl } }
+    end
+    return rows
   end
 end
 
@@ -543,6 +582,7 @@ local function new_entry(nb_cell, id)
   end
   return {
     id = id,
+    keys = {},
     cell_type = nb_cell.cell_type or "code",
     source = join(nb_cell.source),
     parts = M.format_outputs(nb_cell.outputs),
@@ -581,35 +621,49 @@ local function draw(bufnr)
   state.width = width
   local parsed, lines, matched = match(bufnr, state.cells)
   local running = session.is_active() and session.bufnr == bufnr
-  local live = {}
+  local inline = opts.images == "inline"
+  local shown, used = {}, {}
   for i, cell in ipairs(parsed) do
     local entry = matched[i]
     if entry and cell.cell_type == "code" and #entry.parts > 0 then
       local follow = running and runtime.is_busy(i - 1)
-      if entry.width ~= width or entry.follow ~= follow then
-        entry.virt = M.virt_lines(entry.parts, width, line_cap(), open_hint, follow)
+      if entry.width ~= width or entry.follow ~= follow or not image.known(entry.keys) then
+        entry.keys = {}
+        local rows = inline and image_rows(bufnr, width, entry.keys) or nil
+        entry.virt = M.virt_lines(entry.parts, width, line_cap(), open_hint, follow, rows)
         entry.width = width
         entry.follow = follow
         entry.dirty = true
       end
-      local row, col = anchor(lines, cell)
-      local at = vim.api.nvim_buf_get_extmark_by_id(bufnr, ns, entry.id, {})
-      if entry.dirty or at[1] ~= row or at[2] ~= col then
-        vim.api.nvim_buf_set_extmark(bufnr, ns, row, col, {
-          id = entry.id,
-          virt_lines = entry.virt,
-          right_gravity = false,
-        })
-        entry.dirty = false
+      for _, key in ipairs(entry.keys) do
+        used[key] = true
       end
-      live[entry.id] = true
+      shown[#shown + 1] = { entry, cell }
     end
+  end
+  -- images reach the terminal before the cells that show them
+  image.acquire(bufnr, used)
+  local live = {}
+  for _, item in ipairs(shown) do
+    local entry, cell = item[1], item[2]
+    local row, col = anchor(lines, cell)
+    local at = vim.api.nvim_buf_get_extmark_by_id(bufnr, ns, entry.id, {})
+    if entry.dirty or at[1] ~= row or at[2] ~= col then
+      vim.api.nvim_buf_set_extmark(bufnr, ns, row, col, {
+        id = entry.id,
+        virt_lines = entry.virt,
+        right_gravity = false,
+      })
+      entry.dirty = false
+    end
+    live[entry.id] = true
   end
   for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {})) do
     if not live[mark[1]] then
       vim.api.nvim_buf_del_extmark(bufnr, ns, mark[1])
     end
   end
+  image.release(bufnr, used)
 end
 
 local function schedule(bufnr)
@@ -668,9 +722,29 @@ local function init()
       if state then
         stop_timer(state)
         buffers[args.buf] = nil
+        image.forget(args.buf)
       end
     end,
   })
+  -- an unloaded notebook frees its images in the terminal; a reload reads
+  -- the outputs again
+  vim.api.nvim_create_autocmd("BufUnload", {
+    group = group,
+    callback = function(args)
+      if buffers[args.buf] then
+        image.release(args.buf)
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = image.clear })
+  image.on_ready(function()
+    for bufnr, state in pairs(buffers) do
+      for _, entry in ipairs(state.cells or {}) do
+        entry.width = nil
+      end
+      schedule(bufnr)
+    end
+  end)
 end
 
 local function enable(bufnr, nb_cells)
@@ -707,6 +781,7 @@ local function disable(bufnr)
   stop_timer(state)
   state.enabled = false
   state.cells = nil
+  image.release(bufnr)
   if vim.api.nvim_buf_is_valid(bufnr) then
     vim.api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
     if group then

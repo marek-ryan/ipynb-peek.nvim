@@ -61,6 +61,8 @@ require("ipynb-peek").setup({
   output = {
     enable = false,          -- cell outputs as virtual lines under code cells (see below)
     max_lines = 12,          -- rows per output block; one "... N more lines" row stands for the rest
+    images = "placeholder",  -- "inline" draws PNGs in kitty/ghostty, tmux included (needs snacks.nvim)
+    image_lines = 20,        -- rows an inline image takes at most
   },
   keymaps = {
     open = "<leader>jo",
@@ -201,6 +203,19 @@ to see saved ones, and the buffer text and the saved file never change.
   `[image/png 640x480: open the preview]`, and HTML or another rich type is
   `[html output: open the preview]` when it has no `text/plain`, or only
   Python's default repr such as `<IPython.core.display.HTML object>`.
+- With `images = "inline"`, a PNG output is drawn as the image itself, scaled
+  down to the window's text width and `image_lines` rows, aspect ratio kept and
+  never scaled up. It uses the kitty graphics protocol with Unicode
+  placeholders, so the image is text in the block: it scrolls, moves with
+  edits and goes away with the block, inside tmux too (with
+  `set -g allow-passthrough on`). It needs kitty or ghostty, `termguicolors`
+  and [snacks.nvim](https://github.com/folke/snacks.nvim), which detects the
+  terminal and writes the escape sequences; anywhere else, and for JPEG, GIF
+  and SVG, the placeholder line stays. Image rows are not counted toward
+  `max_lines`: text rows are capped as before and every image shows whole, at
+  its place among them. Images are cached as files under
+  `stdpath("cache")/ipynb-peek/images`, removed when the buffer is wiped or
+  Neovim exits.
 - Lines wrap at word boundaries to the window's text width and re-wrap when the
   window resizes. With the notebook in several windows, the current one sets
   the width, or the first one when the notebook is not current.

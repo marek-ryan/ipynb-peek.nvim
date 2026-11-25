@@ -531,3 +531,146 @@ describe("output blocks in notebook buffers", function()
     vim.cmd("close")
   end)
 end)
+
+describe("output.virt_lines with inline images", function()
+  it("shows image rows whole and leaves them out of the cap", function()
+    local text = { lines = {} }
+    for i = 1, 5 do
+      text.lines[i] = { tostring(i), "IpynbPeekOutput" }
+    end
+    local picture = { lines = { { "[image]", "IpynbPeekOutputPlaceholder" } }, kind = "image", image = {} }
+    local function image_rows()
+      return { { { "│ ", "x" }, { "img1", "x" } }, { { "│ ", "x" }, { "img2", "x" } } }
+    end
+    local virt = output.virt_lines({ text, picture }, 20, 3, "x", false, image_rows)
+    assert.are.same({ "│ 1", "│ 2", "│ ... 3 more lines: x", "│ img1", "│ img2" }, vim.tbl_map(row_text, virt))
+    virt = output.virt_lines({ text, picture }, 20, 3, "x", true, image_rows)
+    assert.are.same({ "│ ... 3 earlier lines: x", "│ 4", "│ 5", "│ img1", "│ img2" }, vim.tbl_map(row_text, virt))
+    virt = output.virt_lines({ picture, text }, 20, 3, "x", true, image_rows)
+    assert.are.same({ "│ img1", "│ img2", "│ ... 3 more lines: x", "│ 4", "│ 5" }, vim.tbl_map(row_text, virt))
+    virt = output.virt_lines({ picture }, 20, 3, "x", false, function() end)
+    assert.are.same({ "│ [image]" }, vim.tbl_map(row_text, virt))
+  end)
+end)
+
+describe("inline images in notebook buffers", function()
+  local image = require("ipynb-peek.image")
+  local real_backend = image.backend
+  -- PNG headers that decode whole: 640x480 and 200x100
+  local BIG = vim.base64.encode("\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\2\128\0\0\1\224\8\2\0\0\0\0")
+  local SMALL = vim.base64.encode("\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\0\200\0\0\0\100\8\2\0\0\0\0")
+  local calls, stub
+
+  local function png(data)
+    return { output_type = "display_data", metadata = {}, data = { ["image/png"] = data, ["text/plain"] = "<Figure>" } }
+  end
+
+  before_each(function()
+    calls = {}
+    stub = {
+      cell_size = function()
+        return 10, 20
+      end,
+      transmit = function(id, path, cols, rows)
+        calls[#calls + 1] = { "transmit", id, path, cols, rows }
+      end,
+      delete = function(id)
+        calls[#calls + 1] = { "delete", id }
+      end,
+    }
+    image.backend = function()
+      return stub
+    end
+    output.setup({ enable = true, max_lines = 12, images = "inline", image_lines = 10 }, "x")
+  end)
+
+  after_each(function()
+    image.backend = real_backend
+    output.setup({ enable = false, images = "placeholder" })
+    vim.cmd("silent! %bwipeout!")
+  end)
+
+  it("draws a PNG as placeholder cells between the text outputs and sends it once", function()
+    local bufnr = open_notebook({ code_cell("c0", { "x" }, { stream("before\n"), png(BIG), stream("after\n") }) })
+    local rows = blocks(bufnr)[1]
+    assert.are.equal(12, #rows)
+    assert.are.same({ "│ before", "│ after" }, { rows[1], rows[12] })
+    -- 640x480 in 10x20 cells, 78 columns and 10 rows at most: 27x10
+    local placeholder = vim.fn.nr2char(0x10EEEE)
+    local first = vim.fn.nr2char(0x0305)
+    assert.are.equal("│ " .. placeholder .. first .. first, vim.fn.strcharpart(rows[2], 0, 5))
+    assert.are.equal(2 + 27 * 3, vim.fn.strchars(rows[2]))
+
+    assert.are.equal(1, #calls)
+    local id, path = calls[1][2], calls[1][3]
+    assert.are.same({ "transmit", id, path, 27, 10 }, calls[1])
+    assert.are.equal("\137PNG", vim.fn.readblob(path):sub(1, 4))
+    local mark = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, { details = true })[1]
+    local hl = mark[4].virt_lines[2][2][2]
+    assert.are.equal(id, vim.api.nvim_get_hl(0, { name = hl }).fg)
+
+    vim.api.nvim_exec_autocmds("VimResized", {})
+    vim.wait(100)
+    assert.are.equal(1, #calls)
+  end)
+
+  it("keeps the placeholder line without a backend or with images off", function()
+    image.backend = function()
+      return nil
+    end
+    local bufnr = open_notebook({ code_cell("c0", { "x" }, { png(BIG) }) })
+    assert.are.same({ "│ [image/png 640x480: open the preview]" }, blocks(bufnr)[1])
+    vim.cmd("silent! %bwipeout!")
+
+    image.backend = function()
+      return stub
+    end
+    output.setup({ images = "placeholder" })
+    bufnr = open_notebook({ code_cell("c0", { "x" }, { png(BIG) }) })
+    assert.are.same({ "│ [image/png 640x480: open the preview]" }, blocks(bufnr)[1])
+    assert.are.same({}, calls)
+  end)
+
+  it("frees images on new outputs, on toggle and on wipe", function()
+    local bufnr = open_notebook({ code_cell("c0", { "x" }, { png(BIG) }) })
+    local first = calls[1][2]
+    ipynb.update_cell_outputs(bufnr, 0, 2, { png(SMALL) })
+    -- 200x100 at its own size
+    local second, path = calls[2][2], calls[2][3]
+    assert.are.same({ { "transmit", second, path, 20, 5 }, { "delete", first } }, { calls[2], calls[3] })
+    assert.are.equal(5, #blocks(bufnr)[1])
+
+    output.set(bufnr, "off")
+    assert.are.same({ "delete", second }, calls[4])
+    output.set(bufnr, "on")
+    assert.are.equal("transmit", calls[5][1])
+    assert.are.equal(1, vim.fn.filereadable(path))
+
+    vim.cmd("bwipeout!")
+    assert.are.same({ "delete", calls[5][2] }, calls[6])
+    assert.are.equal(0, vim.fn.filereadable(path))
+  end)
+
+  it("places an image again when its cell comes back", function()
+    local bufnr = open_notebook({
+      code_cell("c0", { "a" }, { stream("a\n") }),
+      code_cell("c1", { "b" }, { png(BIG) }),
+    })
+    assert.are.equal(1, #calls)
+    local saved = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+    vim.api.nvim_buf_set_lines(bufnr, 3, -1, false, {})
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
+    assert.is_true(vim.wait(1000, function()
+      return #calls == 2
+    end))
+    assert.are.same({ "delete", calls[1][2] }, calls[2])
+
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, saved)
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
+    assert.is_true(vim.wait(1000, function()
+      return #calls == 3
+    end))
+    assert.are.equal("transmit", calls[3][1])
+    assert.are.equal(10, #blocks(bufnr)[4])
+  end)
+end)
