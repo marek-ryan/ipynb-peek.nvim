@@ -849,8 +849,8 @@ try:
         check(not res["off"]["nvim_moved"] and not res["off"]["posts"] and not res["off"]["marked"], "modes: off followed or marked")
         check(res["both"]["nvim_moved"], "modes: both did not follow")
 
-    def double_click_at(x, y):
-        for n in (1, 2):
+    def clicks_at(x, y, times):
+        for n in range(1, times + 1):
             cdp("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", buttons=1, clickCount=n)
             cdp("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", buttons=0, clickCount=n)
 
@@ -890,8 +890,8 @@ try:
             before, seen, y0 = nv.eval(f"line('.', {nb_win})"), len(nv.exec_lua("return _G.focused")), js("scrollY")
             reset_counts()
             x, y = r[0] + 8, (r[2] + min(r[3], r[2] + 40)) / 2
-            double_click_at(x, y)
-            time.sleep(0.6)
+            clicks_at(x, y, 2)
+            time.sleep(0.9)
             got = nv.exec_lua("return _G.focused")[seen:]
             posts = json.loads(js("JSON.stringify(__rec.posts)"))
             sent = nv.exec_lua("return _G.sent_cursor")
@@ -915,6 +915,31 @@ try:
             check(not res["selected"], f"{label}: the double click left a selection")
             # cell-level sync sends no line, so there is no echo to flag
             check(mode == "off" or res["page_cursor_unflagged"] == 0, f"{label}: unflagged echo")
+        # a triple click selects its paragraph and asks for no focus; in both its first click moves nvim
+        for mode in ("both", "forward"):
+            label = f"triple click code line, {mode}"
+            nv.command(f"IpynbPeekSync {mode}")
+            nv.command(f"call win_gotoid({nb_win})")
+            move("focus setup", f"{ln('def step_03(x)')}Gzz", record=False)
+            nv.command(f"call win_gotoid({other})")
+            time.sleep(1.1)
+            r = js(find % (json.dumps("#cell-1 .ln"), json.dumps("y = x * 4 +")))
+            if r is None:
+                check(False, f"{label}: element not found")
+                continue
+            seen = len(nv.exec_lua("return _G.focused"))
+            reset_counts()
+            clicks_at(r[0] + 8, (r[2] + r[3]) / 2, 3)
+            time.sleep(0.9)
+            posts = json.loads(js("JSON.stringify(__rec.posts)"))
+            res = {"after": nv.eval(f"line('.', {nb_win})"), "current_is_notebook": nv.eval("win_getid()") == nb_win,
+                   "events": nv.exec_lua("return _G.focused")[seen:], "actions": [p[1]["action"] for p in posts],
+                   "selected": js("getSelection().toString()")}
+            out(label, res)
+            check(res["actions"] == (["click"] if mode == "both" else []), f"{label}: posted {res['actions']}")
+            check(not res["events"], f"{label}: IpynbPeekFocus {res['events']}")
+            check(mode == "both" or not res["current_is_notebook"], f"{label}: the notebook window became current")
+            check(res["selected"].strip(), f"{label}: nothing selected")
         nv.command("IpynbPeekSync both")
         nv.command(f"call win_gotoid({nb_win}) | only")
 

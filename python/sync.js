@@ -11,14 +11,16 @@
   const TAU = 40; // glide time constant, ms
   const HOLD = 1000; // hands off this long after the reader scrolls, ms
   const GAP = 40; // at most one reader position per this many ms, one request in flight
+  const TRIPLE = 300; // a double click waits this long for the third press of a triple click, ms
   const token = new URLSearchParams(location.search).get("token") || "";
   let cur, cell, pos = 0, last = 0, raf = 0, own = -1, held = 0, synced = false;
   // follow: the editor takes reader positions; rho: the editor cursor's height in its
   // window, kept through a scroll so the probe does not drift with the echoes; tap: the
   // height of a click nvim has not taken yet
   let follow = false, rho = .5, tap = null, input = 0, shifted = 0, sent = "", busy = false, again = false, timer = 0, sentAt = 0;
-  // where the last press landed, to tell a double click from a double-click drag
-  let down = [0, 0];
+  // where the last press landed, to tell a double click from a double-click drag;
+  // pending: a double click's focus request until no third press can follow
+  let down = [0, 0], pending = 0;
 
   // a code line's highlight spans the code box, an empty line included
   document.head.append(Object.assign(document.createElement("style"), {
@@ -219,6 +221,8 @@
   // A double click on the same targets, or on an output for its cell's first code
   // line, moves the cursor like a click and asks the editor to take focus there.
   // Its first click has already moved the cursor in mode both, so nvim stays put.
+  // Any press before the request goes drops it, so a triple click only selects.
+  addEventListener("mousedown", () => { clearTimeout(pending); pending = 0; });
   nb.addEventListener("dblclick", e => {
     if (e.button || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 || e.target.closest(skip)) return;
     let hit = at(e.clientY), y = e.clientY;
@@ -228,9 +232,13 @@
       hit = { c: hit.c, line: 1 };
       if (a && a.getClientRects().length) { const r = a.getBoundingClientRect(); y = r.top + r.height / 2; }
     }
-    getSelection().removeAllRanges();
-    const top = head();
-    tap = Math.min(1, Math.max(0, (y - top) / (innerHeight - top)));
-    post(ask("focus", hit, tap)).catch(() => {});
+    const top = head(), ratio = Math.min(1, Math.max(0, (y - top) / (innerHeight - top))), b = ask("focus", hit, ratio);
+    clearTimeout(pending);
+    pending = setTimeout(() => {
+      pending = 0;
+      getSelection().removeAllRanges();
+      tap = ratio;
+      post(b).catch(() => {});
+    }, TRIPLE);
   });
 })();
