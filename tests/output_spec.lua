@@ -352,6 +352,36 @@ describe("output blocks in notebook buffers", function()
     assert.are.same({ [8] = { "│ z" } }, blocks(bufnr))
   end)
 
+  it("re-wraps a block to the new width when the window is resized", function()
+    nb_cells[2].outputs = { stream(string.rep("word ", 30) .. "\n") }
+    local bufnr = open_notebook(nb_cells)
+    local function fits(width)
+      local rows = blocks(bufnr)[6]
+      for _, row in ipairs(rows) do
+        if vim.api.nvim_strwidth(row) > width then
+          return false
+        end
+      end
+      return true, #rows
+    end
+    local _, wide_rows = fits(vim.api.nvim_win_get_width(0))
+
+    vim.cmd("vsplit")
+    vim.api.nvim_win_set_width(0, 40)
+    vim.api.nvim_exec_autocmds("VimResized", {})
+    local text_width = 40 - vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].textoff
+    assert.is_true(vim.wait(1000, function()
+      local ok, rows = fits(text_width)
+      return ok and rows > wide_rows
+    end))
+
+    vim.cmd("only")
+    vim.api.nvim_exec_autocmds("VimResized", {})
+    assert.is_true(vim.wait(1000, function()
+      return #blocks(bufnr)[6] == wide_rows
+    end))
+  end)
+
   it("toggles per buffer and reads the outputs back when turned on", function()
     local bufnr = open_notebook(nb_cells)
     output.set(bufnr, "off")
