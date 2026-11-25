@@ -651,6 +651,27 @@ class TestLiveOutputs(unittest.TestCase):
         self.assertEqual(len(dying), 1, "the running cell gets only its KernelDied report")
         self.assertEqual([o["output_type"] for o in dying[0]["outputs"]], ["stream", "error"])
 
+    def test_large_outputs_are_reported_less_often(self):
+        interval = server.LIVE_OUTPUTS_INTERVAL
+        self._start("m1", 0, 1)
+        self._print("m1", "x" * (server.LIVE_OUTPUTS_CHARS_PER_SECOND // 2) + "\n")
+        self._tick(interval)
+        self.assertEqual(len(self._reported()), 1)
+
+        # Each report now resends half a second's worth, so the next one waits that long
+        self._print("m1", "y\n")
+        self._tick(interval * 4)
+        self.assertEqual(len(self._reported()), 1)
+        self._tick(interval * 2)
+        self.assertEqual(len(self._reported()), 2)
+
+        self._print("m1", "z\n")
+        self._iopub("m1", "status", execution_state="idle")
+        reported = self._reported()
+        self.assertEqual(len(reported), 3)
+        self.assertEqual(reported[-1]["outputs"], self.session.cells[0]["outputs"])
+        self.assertTrue(reported[-1]["outputs"][0]["text"].endswith("x\ny\nz\n"))
+
 
 class TestStdioProtocol(unittest.TestCase):
     def _spawn(self, *args: str):

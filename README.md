@@ -195,7 +195,7 @@ A transparent colorscheme leaves `Normal` without a background. The page then us
 
 ### Outputs of a running cell
 
-Neovim gets a cell's outputs while it runs, not only when it finishes: prints, displays, errors, `clear_output` and display handle updates, also those that land in other cells. A fast stream is batched to at most one update per cell every 100 ms, and the last one goes out as soon as the cell finishes. The buffer counts as modified from the first update, so a `:w` during a long run saves the outputs so far.
+Neovim gets a cell's outputs while it runs, not only when it finishes: prints, displays, errors, `clear_output` and display handle updates, also those that land in other cells. A fast stream is batched to at most one update per cell every 100 ms, and the last one goes out as soon as the cell finishes. Each update resends all of the cell's outputs, so once a cell holds more than about 200 KB of output its updates come further apart. The buffer counts as modified from the first update, so a `:w` during a long run saves the outputs so far.
 
 ## Commands & Motions
 

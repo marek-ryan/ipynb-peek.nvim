@@ -30,6 +30,9 @@ MAX_POST_BYTES = 1_048_576
 # Seconds a cell's changed outputs wait before Neovim hears of them, so a fast
 # stream reaches the editor as a few events rather than one per chunk.
 LIVE_OUTPUTS_INTERVAL = 0.1
+# Every report carries all of a cell's outputs, so one that holds a lot is reported
+# less often, keeping each cell to about this many characters a second.
+LIVE_OUTPUTS_CHARS_PER_SECOND = 2_000_000
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]")
 
 INSPECT_VARS_CODE = r"""
@@ -100,6 +103,18 @@ def _normalize_src(raw: Any) -> str:
     if isinstance(raw, list):
         return "".join(str(x) for x in raw)
     return str(raw) if isinstance(raw, str) else ""
+
+
+def _outputs_size(outputs: list[dict[str, Any]]) -> int:
+    size = 0
+    for out in outputs:
+        text = out.get("text")
+        if isinstance(text, str):
+            size += len(text)
+        data = out.get("data")
+        if isinstance(data, dict):
+            size += sum(len(v) for v in data.values() if isinstance(v, str))
+    return size
 
 
 def _make_cell(
@@ -775,7 +790,11 @@ class NotebookSession:
 
     def _queue_live_outputs(self, idx: int) -> None:
         # The first change since the last report sets the time, so a burst coalesces.
-        self._live_due.setdefault(idx, self._clock() + LIVE_OUTPUTS_INTERVAL)
+        if idx in self._live_due:
+            return
+        size = _outputs_size(self.cells[idx]["outputs"])
+        delay = max(LIVE_OUTPUTS_INTERVAL, size / LIVE_OUTPUTS_CHARS_PER_SECOND)
+        self._live_due[idx] = self._clock() + delay
 
     def _report_live_outputs(self, indices: list[int]) -> None:
         for idx in indices:
