@@ -65,6 +65,7 @@ require("ipynb-peek").setup({
     image_lines = 20,        -- rows an inline image takes at most
     gutter = "│ ",           -- drawn before every row of a block
     header = false,          -- function(width, info) for a row above each block (see below)
+    fill = false,            -- pad rows to the window width under IpynbPeekOutputBlock (see below)
   },
   keymaps = {
     open = "<leader>jo",
@@ -249,11 +250,19 @@ to see saved ones, and the buffer text and the saved file never change.
     return "──" .. label .. string.rep("─", width - 2 - #label)
   end,
   ```
+- `fill = true` pads every row of a block to the window's text width, the
+  header and image rows included, and draws `IpynbPeekOutputBlock` over it, so
+  a background on that group shows as a solid band. The image cells themselves
+  keep their own colors.
+
+  ```lua
+  vim.api.nvim_set_hl(0, "IpynbPeekOutputBlock", { bg = "#161b22" })
+  ```
 - Highlight groups are default links a colorscheme can override:
   `IpynbPeekOutput`, `IpynbPeekOutputGutter`, `IpynbPeekOutputStderr`,
   `IpynbPeekOutputError`, `IpynbPeekOutputHeading`, `IpynbPeekOutputCode`,
   `IpynbPeekOutputPlaceholder`, `IpynbPeekOutputMore` and
-  `IpynbPeekOutputHeader`.
+  `IpynbPeekOutputHeader`; `IpynbPeekOutputBlock` is empty.
 - Opening a 1.2 MB notebook of 200 cells, 150 of them with outputs, takes about
   27 ms instead of 14 ms. Only the rows a block can show are wrapped, so a
   1.3 MB output line re-wraps on a resize in under 20 ms.

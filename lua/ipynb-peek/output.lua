@@ -39,6 +39,7 @@ local HL = {
   placeholder = "IpynbPeekOutputPlaceholder",
   more = "IpynbPeekOutputMore",
   header = "IpynbPeekOutputHeader",
+  block = "IpynbPeekOutputBlock",
 }
 
 local HL_LINKS = {
@@ -53,7 +54,15 @@ local HL_LINKS = {
   [HL.header] = "IpynbPeekOutputGutter",
 }
 
-local opts = { enable = false, max_lines = 12, images = "placeholder", image_lines = 20, gutter = "│ ", header = false }
+local opts = {
+  enable = false,
+  max_lines = 12,
+  images = "placeholder",
+  image_lines = 20,
+  gutter = "│ ",
+  header = false,
+  fill = false,
+}
 local gutter, gutter_width = "│ ", 2
 local open_hint = ":IpynbPeekOutputOpen"
 local buffers = {}
@@ -428,11 +437,25 @@ local function tail_rows(lines, width, limit)
   return rows, hidden
 end
 
-local function chunks(row)
-  if row[1] == "" then
-    return { { gutter, HL.gutter } }
+--- With fill, every chunk of a block also takes IpynbPeekOutputBlock, on top.
+local function band(hl)
+  return opts.fill and { hl, HL.block } or hl
+end
+
+--- With fill, ends {line} in the {n} cells it leaves of the block's width.
+local function pad(line, n)
+  if opts.fill and n > 0 then
+    line[#line + 1] = { string.rep(" ", n), { HL.text, HL.block } }
   end
-  return { { gutter, HL.gutter }, { row[1], row[2] } }
+  return line
+end
+
+local function chunks(row, width)
+  local line = { { gutter, band(HL.gutter) } }
+  if row[1] ~= "" then
+    line[2] = { row[1], band(row[2]) }
+  end
+  return pad(line, width - strwidth(row[1]))
 end
 
 --- virt_lines for {parts} wrapped to {width}. Past {max_lines} rows the block
@@ -508,7 +531,7 @@ function M.virt_lines(parts, width, max_lines, hint, follow, image_rows)
         first = #rows - take[i] + 1
       end
       for r = first, first + take[i] - 1 do
-        virt[#virt + 1] = chunks(rows[r])
+        virt[#virt + 1] = chunks(rows[r], width)
       end
       shown = shown + take[i]
       if not from_end[i] then
@@ -523,7 +546,7 @@ function M.virt_lines(parts, width, max_lines, hint, follow, image_rows)
     end
     local where = gap == 1 and #virt > 0 and "earlier" or "more"
     local text = string.format("... %d %s %s: %s", hidden, where, hidden == 1 and "line" or "lines", hint)
-    table.insert(virt, gap, { { gutter, HL.gutter }, { text, HL.more } })
+    table.insert(virt, gap, pad({ { gutter, band(HL.gutter) }, { text, band(HL.more) } }, width - strwidth(text)))
   end
   return virt
 end
@@ -537,13 +560,14 @@ local function header_row(width, info)
   if type(row) ~= "table" then
     return nil
   end
-  local line = {}
+  local line, used = {}, 0
   for _, chunk in ipairs(row) do
     if type(chunk) == "table" and type(chunk[1]) == "string" and chunk[1] ~= "" then
-      line[#line + 1] = { chunk[1], chunk[2] or HL.header }
+      line[#line + 1] = { chunk[1], band(chunk[2] or HL.header) }
+      used = used + strwidth(chunk[1])
     end
   end
-  return #line > 0 and line or nil
+  return #line > 0 and pad(line, width - used) or nil
 end
 
 local function line_cap()
@@ -560,6 +584,7 @@ local function set_highlights()
   for name, link in pairs(HL_LINKS) do
     vim.api.nvim_set_hl(0, name, { link = link, default = true })
   end
+  vim.api.nvim_set_hl(0, HL.block, { default = true })
   image.set_highlights()
 end
 
@@ -574,7 +599,8 @@ local function image_rows(bufnr, width, keys)
     keys[#keys + 1] = img.key
     local rows = {}
     for r, text in ipairs(img.lines) do
-      rows[r] = { { gutter, HL.gutter }, { text, img.hl } }
+      -- the placeholder cells keep their own group: its color is the image id
+      rows[r] = pad({ { gutter, band(HL.gutter) }, { text, img.hl } }, width - img.cols)
     end
     return rows
   end

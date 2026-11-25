@@ -292,7 +292,7 @@ end)
 
 describe("output block style", function()
   after_each(function()
-    output.setup({ enable = false, gutter = "│ ", header = false })
+    output.setup({ enable = false, gutter = "│ ", header = false, fill = false })
     vim.cmd("silent! %bwipeout!")
   end)
 
@@ -310,6 +310,34 @@ describe("output block style", function()
 
     output.setup({ gutter = "" })
     assert.are.equal("word", blocks(bufnr)[1][1]:sub(1, 4))
+  end)
+
+  it("fills the header and every row to the window's text width, again on resize", function()
+    output.setup({
+      enable = true,
+      fill = true,
+      header = function()
+        return "out"
+      end,
+    }, "x")
+    local bufnr = open_notebook({ code_cell("c0", { "x" }, { stream(string.rep("word ", 30) .. "\n\nend\n") }) })
+    local function filled()
+      local text_width = vim.api.nvim_win_get_width(0) - vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].textoff
+      local rows = blocks(bufnr)[1]
+      for _, row in ipairs(rows) do
+        if vim.api.nvim_strwidth(row) ~= text_width then
+          return false
+        end
+      end
+      return rows[1]:match("^out +$") ~= nil and rows[#rows]:match("^│ end +$") ~= nil
+    end
+    assert.is_true(filled())
+
+    vim.cmd("vsplit")
+    vim.api.nvim_win_set_width(0, 40)
+    vim.api.nvim_exec_autocmds("VimResized", {})
+    assert.is_true(vim.wait(1000, filled))
+    vim.cmd("only")
   end)
 
   it("draws the header row above each block, outside the cap", function()
@@ -351,6 +379,29 @@ describe("output block style", function()
       local now = blocks(bufnr)
       return now[13] ~= nil and now[13][1] == "cell 5" and now[7][1] == "cell 3"
     end))
+  end)
+end)
+
+describe("output.virt_lines with fill", function()
+  after_each(function()
+    output.setup({ fill = false })
+  end)
+
+  it("pads each row to the width and lays the block group over every chunk", function()
+    output.setup({ fill = true })
+    local block = "IpynbPeekOutputBlock"
+    local part = { lines = { { "ab", "IpynbPeekOutputError" }, { "" }, { "c" }, { "d" } } }
+    local virt = output.virt_lines({ part }, 30, 3, "x")
+    assert.are.same({
+      { "│ ", { "IpynbPeekOutputGutter", block } },
+      { "ab", { "IpynbPeekOutputError", block } },
+      { string.rep(" ", 28), { "IpynbPeekOutput", block } },
+    }, virt[1])
+    assert.are.same(
+      { "│ " .. string.rep(" ", 30), "│ ... 2 more lines: x" .. string.rep(" ", 11) },
+      { row_text(virt[2]), row_text(virt[3]) }
+    )
+    assert.are.same({ "IpynbPeekOutputMore", block }, virt[3][2][2])
   end)
 end)
 
@@ -703,7 +754,7 @@ describe("inline images in notebook buffers", function()
 
   after_each(function()
     image.backend = real_backend
-    output.setup({ enable = false, images = "placeholder" })
+    output.setup({ enable = false, images = "placeholder", fill = false })
     vim.cmd("silent! %bwipeout!")
   end)
 
@@ -732,6 +783,17 @@ describe("inline images in notebook buffers", function()
     -- a tmux client attaching from a new terminal window
     vim.api.nvim_exec_autocmds("FocusGained", {})
     assert.are.same(calls[1], calls[2])
+  end)
+
+  it("pads image rows with fill and leaves the placeholder cells' group alone", function()
+    output.setup({ fill = true })
+    local bufnr = open_notebook({ code_cell("c0", { "x" }, { png(BIG) }) })
+    local text_width = vim.api.nvim_win_get_width(0) - vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].textoff
+    local mark = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, { details = true })[1]
+    local row = mark[4].virt_lines[1]
+    assert.are.equal(3, #row)
+    assert.are.equal("IpynbPeekImage" .. calls[1][2], row[2][2])
+    assert.are.equal(string.rep(" ", text_width - 2 - 27), row[3][1])
   end)
 
   it("keeps the placeholder line without a backend or with images off", function()

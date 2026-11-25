@@ -99,6 +99,10 @@ M.config = {
     --- is the window's text width; {info} has cell (1-based), execution_count
     --- (nil when unknown) and running. The row is not counted in max_lines.
     header = false,
+    --- Pads every row to the window's text width and draws
+    --- IpynbPeekOutputBlock over the block, so a background set on that group
+    --- shows as a solid band.
+    fill = false,
   },
 }
 
