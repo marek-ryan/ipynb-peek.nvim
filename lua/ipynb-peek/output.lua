@@ -38,6 +38,7 @@ local HL = {
   code = "IpynbPeekOutputCode",
   placeholder = "IpynbPeekOutputPlaceholder",
   more = "IpynbPeekOutputMore",
+  header = "IpynbPeekOutputHeader",
 }
 
 local HL_LINKS = {
@@ -49,9 +50,10 @@ local HL_LINKS = {
   [HL.code] = "Special",
   [HL.placeholder] = "Comment",
   [HL.more] = "Comment",
+  [HL.header] = "IpynbPeekOutputGutter",
 }
 
-local opts = { enable = false, max_lines = 12, images = "placeholder", image_lines = 20, gutter = "│ " }
+local opts = { enable = false, max_lines = 12, images = "placeholder", image_lines = 20, gutter = "│ ", header = false }
 local gutter, gutter_width = "│ ", 2
 local open_hint = ":IpynbPeekOutputOpen"
 local buffers = {}
@@ -526,6 +528,24 @@ function M.virt_lines(parts, width, max_lines, hint, follow, image_rows)
   return virt
 end
 
+--- The row opts.header gives a block {width} cells wide, or nil.
+local function header_row(width, info)
+  local row = opts.header(width, info)
+  if type(row) == "string" then
+    row = { { row } }
+  end
+  if type(row) ~= "table" then
+    return nil
+  end
+  local line = {}
+  for _, chunk in ipairs(row) do
+    if type(chunk) == "table" and type(chunk[1]) == "string" and chunk[1] ~= "" then
+      line[#line + 1] = { chunk[1], chunk[2] or HL.header }
+    end
+  end
+  return #line > 0 and line or nil
+end
+
 local function line_cap()
   local n = tonumber(opts.max_lines) or 12
   return math.max(1, math.floor(n))
@@ -583,6 +603,7 @@ local function new_entry(nb_cell, id)
     id = id,
     keys = {},
     cell_type = nb_cell.cell_type or "code",
+    execution_count = type(nb_cell.execution_count) == "number" and nb_cell.execution_count or nil,
     source = join(nb_cell.source),
     dropped_at = nb_cell.dropped_at,
     parts = M.format_outputs(nb_cell.outputs),
@@ -642,17 +663,26 @@ local function draw(bufnr)
   local parsed, lines, matched = match(bufnr, state)
   local running = session.is_active() and session.bufnr == bufnr
   local inline = opts.images == "inline"
+  local header = type(opts.header) == "function"
   local shown, used = {}, {}
   for i, cell in ipairs(parsed) do
     local entry = matched[i]
     if entry and cell.cell_type == "code" and #entry.parts > 0 then
       local follow = running and runtime.is_busy(i - 1)
-      if entry.width ~= width or entry.follow ~= follow or not image.known(entry.keys) then
+      local moved = header and entry.index ~= i
+      if entry.width ~= width or entry.follow ~= follow or moved or not image.known(entry.keys) then
         entry.keys = {}
         local rows = inline and image_rows(bufnr, width, entry.keys) or nil
         entry.virt = M.virt_lines(entry.parts, width, line_cap(), open_hint, follow, rows)
+        local top = entry.virt
+          and header
+          and header_row(width + gutter_width, { cell = i, execution_count = entry.execution_count, running = follow })
+        if top then
+          table.insert(entry.virt, 1, top)
+        end
         entry.width = width
         entry.follow = follow
+        entry.index = i
         entry.dirty = true
       end
       for _, key in ipairs(entry.keys) do

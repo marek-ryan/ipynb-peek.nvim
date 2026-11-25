@@ -292,7 +292,7 @@ end)
 
 describe("output block style", function()
   after_each(function()
-    output.setup({ enable = false, gutter = "│ " })
+    output.setup({ enable = false, gutter = "│ ", header = false })
     vim.cmd("silent! %bwipeout!")
   end)
 
@@ -310,6 +310,47 @@ describe("output block style", function()
 
     output.setup({ gutter = "" })
     assert.are.equal("word", blocks(bufnr)[1][1]:sub(1, 4))
+  end)
+
+  it("draws the header row above each block, outside the cap", function()
+    local seen = {}
+    output.setup({
+      enable = true,
+      max_lines = 3,
+      header = function(width, info)
+        seen[#seen + 1] = { width, info.cell, info.execution_count, info.running }
+        if info.execution_count then
+          return { { "out", "Title" }, { " [" .. info.execution_count .. "]" } }
+        end
+        return info.cell ~= 4 and "cell " .. info.cell or nil
+      end,
+    }, "x")
+    local nb_cells = {
+      code_cell("c1", { "a" }, {}),
+      code_cell("c2", { "b" }, { stream("1\n2\n3\n4\n5\n") }),
+      code_cell("c3", { "c" }, { stream("c\n") }),
+      code_cell("c4", { "d" }, { stream("d\n") }),
+    }
+    nb_cells[3].execution_count = 7
+    local bufnr = open_notebook(nb_cells)
+    local text_width = vim.api.nvim_win_get_width(0) - vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].textoff
+    assert.are.same({
+      [4] = { "cell 2", "│ 1", "│ 2", "│ ... 3 more lines: x" },
+      [7] = { "out [7]", "│ c" },
+      [10] = { "│ d" },
+    }, blocks(bufnr))
+    -- a cell without outputs is not asked for a header
+    assert.are.same({ { text_width, 2, nil, false }, { text_width, 3, 7, false }, { text_width, 4, nil, false } }, seen)
+    local marks = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, { details = true })
+    assert.are.same({ { "out", "Title" }, { " [7]", "IpynbPeekOutputHeader" } }, marks[2][4].virt_lines[1])
+
+    -- the index a header shows follows cells moving
+    vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "# %%", "z", "" })
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
+    assert.is_true(vim.wait(1000, function()
+      local now = blocks(bufnr)
+      return now[13] ~= nil and now[13][1] == "cell 5" and now[7][1] == "cell 3"
+    end))
   end)
 end)
 

@@ -64,6 +64,7 @@ require("ipynb-peek").setup({
     images = "placeholder",  -- "inline" draws PNGs in kitty/ghostty, tmux included (needs snacks.nvim)
     image_lines = 20,        -- rows an inline image takes at most
     gutter = "│ ",           -- drawn before every row of a block
+    header = false,          -- function(width, info) for a row above each block (see below)
   },
   keymaps = {
     open = "<leader>jo",
@@ -236,10 +237,23 @@ to see saved ones, and the buffer text and the saved file never change.
   pause. A cell shows the outputs a save would write for it: matched by source
   and position, the way the save matches them.
 - `:IpynbPeekOutput on|off|toggle` switches the blocks for the current notebook.
+- `header` draws a row above each block, such as a labeled rule. It is a
+  function of the window's text width and `{ cell, execution_count, running }`
+  that returns a string or a list of `{ text, hl_group }` chunks, or nil for no
+  row; text without a group is in `IpynbPeekOutputHeader`. The row is not
+  counted in `max_lines`.
+
+  ```lua
+  header = function(width, info)
+    local label = info.execution_count and (" out [" .. info.execution_count .. "] ") or " out "
+    return "──" .. label .. string.rep("─", width - 2 - #label)
+  end,
+  ```
 - Highlight groups are default links a colorscheme can override:
   `IpynbPeekOutput`, `IpynbPeekOutputGutter`, `IpynbPeekOutputStderr`,
   `IpynbPeekOutputError`, `IpynbPeekOutputHeading`, `IpynbPeekOutputCode`,
-  `IpynbPeekOutputPlaceholder` and `IpynbPeekOutputMore`.
+  `IpynbPeekOutputPlaceholder`, `IpynbPeekOutputMore` and
+  `IpynbPeekOutputHeader`.
 - Opening a 1.2 MB notebook of 200 cells, 150 of them with outputs, takes about
   27 ms instead of 14 ms. Only the rows a block can show are wrapped, so a
   1.3 MB output line re-wraps on a resize in under 20 ms.

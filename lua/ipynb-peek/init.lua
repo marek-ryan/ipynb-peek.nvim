@@ -94,6 +94,11 @@ M.config = {
     image_lines = 20,
     --- Drawn before every row of a block.
     gutter = "│ ",
+    --- false, or function(width, info) giving a row drawn above each block:
+    --- a string or a list of { text, hl_group } chunks, nil for none. {width}
+    --- is the window's text width; {info} has cell (1-based), execution_count
+    --- (nil when unknown) and running. The row is not counted in max_lines.
+    header = false,
   },
 }
 
