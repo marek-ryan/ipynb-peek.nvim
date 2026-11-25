@@ -6,13 +6,15 @@ IPYNB_PEEK_PYTHON: kernel/server python (needs jupyter_client, ipykernel; matplo
 SYNC_CHECK_DIR: work dir (default: a fresh temp dir). CHROMIUM: browser binary (default: chromium).
 IPYNB_PEEK_ROOT: plugin checkout to test (default: this one). SYNC_CHECK_LINE_SYNC=0: cell-level sync
 (run the reader phase only). Exits 1 when a check fails.
-Phases: positions typings kernel motions reload present reader.
+Phases: positions typings kernel motions reload present reader follow steady modes click.
+The last four drive the page as a reader (wheel, clicks) and check that nvim follows.
 """
 import base64
 import json
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -34,6 +36,8 @@ ONLY = set(sys.argv[1:])
 LINE_SYNC = os.environ.get("SYNC_CHECK_LINE_SYNC", "1") != "0"
 MAX_ERR_PX = 2.0
 failures = []
+# a timeout still runs the cleanup below
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 
 
 def out(label, val):
@@ -150,7 +154,7 @@ def cdp(method, **params):
     _id += 1
     ws.send(json.dumps({"id": _id, "method": method, "params": params}))
     while True:
-        m = json.loads(ws.recv())
+        m = json.loads(ws.recv(timeout=20))
         if m.get("id") == _id:
             return m.get("result", m)
         if m.get("method") == "Runtime.exceptionThrown":
@@ -162,14 +166,34 @@ def cdp(method, **params):
             console.append(str(m["params"]["args"]))
 
 
+def cdp_send(method, **params):
+    # fire and forget, like a real wheel: cdp() skips the late reply
+    global _id
+    _id += 1
+    ws.send(json.dumps({"id": _id, "method": method, "params": params}))
+
+
 def js(expr):
     r = cdp("Runtime.evaluate", expression=expr, returnByValue=True)
     return r.get("result", {}).get("value", r)
 
 
-REC = """(()=>{const R=window.__rec={s:[],last:scrollY};
+# Records page scroll changes, reader actions the page posts and cursor events it receives.
+REC = """(()=>{const R=window.__rec={s:[],last:scrollY,posts:[],cur:[]};
 (function loop(){const y=scrollY;if(y!==R.last){R.s.push([Date.now(),y]);R.last=y;}requestAnimationFrame(loop);})();
+const f=window.fetch;window.fetch=(u,o)=>{try{const b=JSON.parse(o.body);if(b.action=='scroll'||b.action=='click')R.posts.push([Date.now(),b])}catch(e){}return f(u,o)};
+const y=self.Y;if(y)self.Y=d=>{d&&R.cur.push([Date.now(),d.from||'',d.index,d.line]);return y(d)};
 return typeof self.Y})()"""
+
+# Viewport [top, bottom] of source line n of cell i, by the same interpolation as sync.js.
+SLICE = """(function(i,n,lines){const c=document.querySelector('#notebook>#cell-'+i),box=c.getBoundingClientRect();
+let s0=0,y0=box.top,s1=Math.max(lines,n)+1,y1=box.bottom;
+for(const a of c.querySelectorAll('[data-l]')){if(!a.getClientRects().length)continue;
+ const l=+a.dataset.l,e=+(a.dataset.e||l),r=a.getBoundingClientRect();
+ if(l>n){s1=l;y1=r.top;break}
+ if(n<=e){const h=r.height/(e+1-l);return [r.top+(n-l)*h,r.top+(n-l+1)*h]}
+ s0=e+1;y0=r.bottom}
+const h=(y1-y0)/(s1-s0);return [y0+(n-s0)*h,y0+(n-s0+1)*h]})(%d,%d,%d)"""
 
 # Where the cursor line sits on the page. With sync.js (self.Y) lines are interpolated inside
 # and between anchors; the core aims the middle of the first line of the last anchor at or
@@ -195,6 +219,7 @@ return Object.assign(base,{y:null,exact:false,inside:false,lo:y0,hi:y1,inGap:wan
 
 nv = None
 rows = []
+stray_posts = []
 try:
     for _ in range(100):
         try:
@@ -245,6 +270,7 @@ try:
     ws = connect(pages[0]["webSocketDebuggerUrl"], max_size=None, legacy=True)
     for domain in ("Page", "Runtime", "Log"):
         cdp(f"{domain}.enable")
+    cdp("Input.setInterceptDrags", enabled=True)
     cdp("Page.navigate", url=url)
     for _ in range(80):
         if js("document.querySelectorAll('#notebook>.cell').length") == len(cells):
@@ -405,8 +431,14 @@ try:
         check(ticks >= 12, "kernel: streaming output never reached the page")
         check(samples and max(map(abs, samples)) <= 30, "kernel: cursor line drifted while outputs streamed")
 
+    def drain_posts():
+        posts = json.loads(js("JSON.stringify(__rec.posts.splice(0))"))
+        stray_posts.extend(posts)
+        return posts
+
     def reload():
         move("reload setup", f"{ln('tok25')}Gzz", record=False)
+        drain_posts()
         cdp("Page.reload")
         time.sleep(1.5)
         js(REC)
@@ -424,6 +456,7 @@ try:
 
     def reader():
         # a reader who scrolled away keeps the page while edits re-render it
+        nv.command("IpynbPeekSync forward")
         move("reader setup", f"{ln('value_20 = ')}Gzz", record=False)
         y0 = js("scrollY")
         cdp("Input.dispatchMouseEvent", type="mouseWheel", x=600, y=500, deltaX=0, deltaY=-2500)
@@ -449,11 +482,263 @@ try:
         check(abs(y2 - y1) <= 2 and not ys, "reader: an edit pulled the page back to the cursor")
         if LINE_SYNC:
             move("reader, next j picks the line up", "j", settle=1.2)
+        nv.command("IpynbPeekSync both")
+
+    # Reader-driven phases run with his scrolloff and a virtual line above each marker.
+    def decorate():
+        if nv.eval("&scrolloff") == 8:
+            return
+        nv.command("set scrolloff=8")
+        nv.exec_lua("""local ns = vim.api.nvim_create_namespace("sync_check")
+            for i, l in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+              if l:match("^# %%%%") then
+                vim.api.nvim_buf_set_extmark(0, ns, i - 1, 0, { virt_lines = { { { "", "Normal" } } }, virt_lines_above = true })
+              end
+            end
+            local c = require("ipynb-peek.client")
+            local request = c.request
+            c.request = function(cmd, f, cb)
+              if cmd == "cursor" then
+                table.insert(_G.sent_cursor, { f.from or "", f.index, f.line })
+              end
+              return request(cmd, f, cb)
+            end""")
+        nv.exec_lua("_G.sent_cursor = {}")
+
+    def nvs():
+        return nv.eval("[line('.'), line('w0'), winline(), winheight(0)]")
+
+    def cell_len(idx):
+        return (starts[idx + 1] - 1 if idx + 1 < len(starts) else len(buf)) - starts[idx]
+
+    def follows(st, rho):
+        # nvim's cursor line covers the page's probe height at the editor cursor ratio
+        scan()
+        idx, n, _ = locate(st[0])
+        top, bot = js(SLICE % (idx, n, cell_len(idx)))
+        if n == 0:
+            top -= 16  # the margin above a cell maps to its marker
+        bar = js("document.querySelector('header.bar').getBoundingClientRect().bottom")
+        probe = bar + rho * (js("innerHeight") - bar)
+        return {"line": st[0], "cell": f"{idx}:{n}", "probe_px": round(probe, 1), "slice": [round(top, 1), round(bot, 1)],
+                "winline": st[2], "want_winline": int(rho * st[3]) + 1, "ok": top - 1.5 <= probe <= bot + 1.5}
+
+    def counts():
+        cur = json.loads(js("JSON.stringify(__rec.cur)"))
+        sent = nv.exec_lua("return _G.sent_cursor")
+        return {"posts": len(json.loads(js("JSON.stringify(__rec.posts)"))),
+                "page_cursor_flagged": sum(1 for c in cur if c[1]), "page_cursor_unflagged": sum(1 for c in cur if not c[1]),
+                "nvim_sent_flagged": sum(1 for c in sent if c[0]), "nvim_sent_unflagged": sum(1 for c in sent if not c[0])}
+
+    def reset_counts():
+        js("__rec.s.length=0;__rec.posts.length=0;__rec.cur.length=0")
+        nv.exec_lua("_G.sent_cursor = {}")
+
+    def still(seconds):
+        # nothing moves on either side once the reader stops
+        y0, n0 = js("scrollY"), nvs()
+        js("__rec.s.length=0")
+        time.sleep(seconds)
+        return {"page_changes": len(json.loads(js("JSON.stringify(__rec.s)"))), "page_moved_px": round(js("scrollY") - y0, 1),
+                "nvim_moved": nvs()[:2] != n0[:2]}
+
+    def follow():
+        decorate()
+        move("follow setup", f"{ln('def step_04(x)')}Gzz", record=False)
+        time.sleep(0.3)
+        st = nvs()
+        rho = (st[2] - 0.5) / st[3]
+        for dy in (240, 480, -360, 900, -120):
+            before = nvs()
+            reset_counts()
+            t0 = time.time()
+            cdp("Input.dispatchMouseEvent", type="mouseWheel", x=600, y=500, deltaX=0, deltaY=dy)
+            first = last = None
+            seen = before
+            while time.time() - t0 < 1.2:
+                cur = nvs()
+                if cur[:2] != seen[:2]:
+                    last = (time.time() - t0) * 1000
+                    first = first or last
+                    seen = cur
+                time.sleep(0.004)
+            page_done = json.loads(js("JSON.stringify(__rec.s)"))
+            page_ms = page_done[-1][0] - t0 * 1000 if page_done else None
+            res = follows(nvs(), rho)
+            res.update({"wheel_px": dy, "nvim_first_ms": first and round(first), "nvim_last_ms": last and round(last),
+                        "page_last_scroll_ms": page_ms and round(page_ms), "lag_after_page_ms": last and page_ms and round(last - page_ms)})
+            res.update(still(1.5))
+            res.update(counts())
+            out(f"follow wheel {dy:+d}px", res)
+            check(first is not None, f"follow {dy}: nvim did not move")
+            check(res["ok"], f"follow {dy}: nvim line is not the line at the cursor height")
+            check(res["lag_after_page_ms"] is not None and res["lag_after_page_ms"] <= 120,
+                  f"follow {dy}: nvim settled {res['lag_after_page_ms']} ms after the page")
+            check(not res["page_changes"] and not res["nvim_moved"], f"follow {dy}: something moved after the reader stopped")
+            check(res["page_cursor_unflagged"] == 0 and res["nvim_sent_unflagged"] == 0, f"follow {dy}: unflagged echo")
+
+    def click_at(x, y, release_at=None):
+        cdp("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1)
+        if release_at:
+            cdp("Input.dispatchMouseEvent", type="mouseMoved", x=release_at[0], y=release_at[1], button="left", buttons=1)
+            x, y = release_at
+        cdp("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
+
+    def click():
+        decorate()
+        time.sleep(1.1)  # past the page's hands-off from an earlier wheel
+        move("click setup", f"{ln('def step_06(x)')}Gzz", record=False)
+        time.sleep(0.4)
+        find = """(function(sel,txt){const e=[...document.querySelectorAll(sel)].find(e=>e.textContent.includes(txt));
+            if(!e)return null;const r=e.getBoundingClientRect();return [r.left,r.right,r.top,r.bottom]})(%s,%s)"""
+        cases = [("code line, beside its text", "#cell-1 .ln", "return y  # r07", "return y  # r07", 80, None),
+                 ("code line, on its text", "#cell-1 .ln", "y = x * 5 +", "y = x * 5 +", -40, None),
+                 ("markdown bullet", "#cell-3 li", "tok10", "tok10", -20, "tok07"),
+                 ("markdown paragraph line 2", "#cell-3 p", "tok04", "tok04", -20, "tok08")]
+        for label, sel, txt, pat, dx, near in cases:
+            if near:
+                move("click setup", f"{ln(near)}Gzz", record=False)
+                time.sleep(1.1)
+            r = js(find % (json.dumps(sel), json.dumps(txt)))
+            reset_counts()
+            y0 = js("scrollY")
+            x = r[1] + dx if dx > 0 else r[0] + 10
+            y = (r[2] + r[3]) / 2 if "paragraph" not in label else r[2] + (r[3] - r[2]) * 0.5
+            click_at(x, y)
+            time.sleep(0.5)
+            st = nvs()
+            want = ln(pat)
+            bar = js("document.querySelector('header.bar').getBoundingClientRect().bottom")
+            res = {"clicked_line": want, "nvim_line": st[0], "winline": st[2],
+                   "click_winline": int((y - bar) / (js("innerHeight") - bar) * st[3]) + 1, "page_moved_px": round(js("scrollY") - y0, 1)}
+            res.update(counts())
+            out(f"click {label}", res)
+            # the middle of a 3-line paragraph maps to its 2nd source line
+            check(st[0] == want, f"click {label}: nvim at {st[0]}, wanted {want}")
+            check(abs(res["page_moved_px"]) <= 1, f"click {label}: the page scrolled after the click")
+            check(res["page_cursor_unflagged"] == 0, f"click {label}: unflagged echo")
+        for label, sel, txt, drag, setup in [
+                ("plot output", "#cell-2 .cell-outputs img", "", None, ln("print('plotted')")),
+                ("text selection drag", "#cell-3 p", "tok36", 200, ln("tok36")),
+                ("cell header", "#cell-1 .cell-header", "#2", None, starts[1] + 2)]:
+            move("click setup", f"{setup}Gzz", record=False)
+            time.sleep(0.4)
+            r = js(find % (json.dumps(sel), json.dumps(txt)))
+            if r is None:
+                check(False, f"click {label}: element not found")
+                continue
+            before = nvs()
+            reset_counts()
+            x, y = r[0] + 20, (r[2] + r[3]) / 2
+            click_at(x, y, (x + drag, y) if drag else None)
+            time.sleep(0.5)
+            after = nvs()
+            posts = counts()["posts"]
+            out(f"click {label}", {"before": before[0], "after": after[0], "posts": posts})
+            if label == "cell header":
+                check(after[0] == starts[1], f"click {label}: nvim at {after[0]}, wanted the marker {starts[1]}")
+            elif drag:
+                # reported only: a CDP drag is not shown to leave a selection behind yet
+                pass
+            else:
+                check(after[0] == before[0] and not posts, f"click {label}: the page asked nvim to move")
+        js("getSelection().removeAllRanges()")
+        # reported only: after these clicks headless chromium has not been seen to scroll on a wheel
+        time.sleep(1.1)
+        before, y0 = nvs(), js("scrollY")
+        reset_counts()
+        cdp_send("Input.dispatchMouseEvent", type="mouseWheel", x=600, y=500, deltaX=0, deltaY=300)
+        time.sleep(0.8)
+        res = {"page_moved_px": round(js("scrollY") - y0), "posts": counts()["posts"], "nvim_moved": nvs()[:2] != before[:2]}
+        out("wheel after clicks", res)
+
+    def steady():
+        decorate()
+        move("steady setup", "gg", record=False)
+        time.sleep(0.5)
+        st = nvs()
+        rho = (st[2] - 0.5) / st[3]
+        room = js("document.documentElement.scrollHeight-innerHeight-scrollY")
+        period, dur = 0.04, 5.0
+        dy = max(20, int((room - 400) / (dur / period)))
+        reset_counts()
+        samples = []
+        t0 = time.time()
+        k = 0
+        while time.time() - t0 < dur:
+            cdp_send("Input.dispatchMouseEvent", type="mouseWheel", x=600, y=500, deltaX=0, deltaY=dy)
+            k += 1
+            samples.append((time.time() - t0, *nvs()[:2]))
+            time.sleep(max(0, t0 + k * period - time.time()))
+        t_stop = time.time()
+        time.sleep(0.6)
+        res = counts()
+        ys = [s[1] for s in json.loads(js("JSON.stringify(__rec.s)"))]
+        lines_seen = [s[1] for s in samples]
+        tops = [s[2] for s in samples]
+        changes = [s[0] for a, s in zip(samples, samples[1:]) if s[1:] != a[1:]]
+        mid = [t for t in changes if 0.5 < t < dur - 0.2]
+        gaps = [b - a for a, b in zip(mid, mid[1:])]
+        dys = [b - a for a, b in zip(ys, ys[1:])]
+        res.update({"wheel_events": k, "wheel_px": dy, "page_scroll_frames": len(ys), "page_travel_px": round(ys[-1] - ys[0]) if ys else 0,
+                    "page_reversals": sum(1 for d in dys if d < 0), "nvim_line_travel": lines_seen[-1] - lines_seen[0],
+                    "nvim_line_reversals": sum(1 for a, b in zip(lines_seen, lines_seen[1:]) if b < a),
+                    "nvim_topline_reversals": sum(1 for a, b in zip(tops, tops[1:]) if b < a),
+                    "nvim_changes": len(changes), "nvim_max_gap_ms": round(max(gaps) * 1000) if gaps else None,
+                    "nvim_mean_gap_ms": round(sum(gaps) / len(gaps) * 1000) if gaps else None,
+                    "stop_to_settle_ms": round((max(changes) - (t_stop - t0)) * 1000) if changes else None})
+        # time from each posted line to nvim's cursor reaching it (positions inside outputs map
+        # to the cell's trailing lines and are left out)
+        t0_ms = t0 * 1000
+        lags = []
+        for tp, b in json.loads(js("JSON.stringify(__rec.posts)")):
+            if "tail" in b:
+                continue
+            row = starts[b["index"]] + b["line"]
+            hit = next((ts for ts, line, _ in samples if ts * 1000 + t0_ms >= tp and line >= row), None)
+            if hit is not None:
+                lags.append(hit * 1000 + t0_ms - tp)
+        lags.sort()
+        res.update({"line_posts": len(lags), "lag_ms_max": round(lags[-1]) if lags else None,
+                    "lag_ms_p95": round(lags[int(len(lags) * 0.95)]) if lags else None,
+                    "lag_ms_mean": round(sum(lags) / len(lags)) if lags else None})
+        res["after"] = still(1.5)
+        res["end"] = follows(nvs(), rho)
+        out("steady 5 s wheel", res)
+        check(res["page_reversals"] == 0 and res["nvim_line_reversals"] == 0 and res["nvim_topline_reversals"] == 0,
+              "steady: something scrolled backwards")
+        check(res["page_cursor_unflagged"] == 0 and res["nvim_sent_unflagged"] == 0, "steady: unflagged echoes")
+        check(res["lag_ms_max"] is not None and res["lag_ms_max"] <= 150, "steady: nvim lagged behind the page")
+        check(not res["after"]["page_changes"] and not res["after"]["nvim_moved"], "steady: something moved after the wheel stopped")
+        check(res["end"]["ok"], "steady: nvim line is not the line at the cursor height")
+
+    def modes():
+        decorate()
+        res = {}
+        for mode in ("forward", "off", "both"):
+            nv.command(f"IpynbPeekSync {mode}")
+            move("modes setup", f"{ln('def step_10(x)')}Gzz", record=False)
+            time.sleep(1.1)
+            before = nvs()
+            reset_counts()
+            cdp("Input.dispatchMouseEvent", type="mouseWheel", x=600, y=500, deltaX=0, deltaY=400)
+            time.sleep(0.8)
+            res[mode] = {"nvim_moved": nvs()[:2] != before[:2], "posts": counts()["posts"],
+                         "marked": js("!!document.querySelector('#notebook .on')")}
+        out("sync modes, one wheel each", res)
+        check(not res["forward"]["nvim_moved"] and not res["forward"]["posts"], "modes: forward followed the page")
+        check(not res["off"]["nvim_moved"] and not res["off"]["posts"] and not res["off"]["marked"], "modes: off followed or marked")
+        check(res["both"]["nvim_moved"], "modes: both did not follow")
 
     if not LINE_SYNC:
         ONLY = {"reader"}
-    for fn in (positions, typings, kernel, motions, reload, present, reader):
+    for fn in (positions, typings, kernel, motions, reload, present, reader, drain_posts, follow, steady, modes, click):
         if ONLY and fn.__name__ not in ONLY:
+            continue
+        if fn is drain_posts:
+            drain_posts()
+            out("reader actions posted by the nvim-driven phases", stray_posts)
+            check(not stray_posts, "the page moved nvim during nvim-driven phases")
             continue
         try:
             fn()
