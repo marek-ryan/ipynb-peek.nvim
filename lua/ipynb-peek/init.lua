@@ -935,27 +935,47 @@ local function follow_preview(bufnr, decoded)
   send_cursor(bufnr, win, click and "click" or "preview")
 end
 
+--- The given window, or when it floats (hover, picker, terminal) the first one in
+--- the tabpage that does not.
+local function normal_win(win)
+  if vim.api.nvim_win_get_config(win).relative == "" then
+    return win
+  end
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if vim.api.nvim_win_get_config(w).relative == "" then
+      return w
+    end
+  end
+end
+
 --- A double click in the preview, under any line_sync: the notebook window becomes
 --- current, from another tabpage too, with the cursor on the clicked line as a click
 --- places it, then IpynbPeekFocus lets the user's config raise the terminal. An
 --- insert begun in another buffer ends there instead of moving into the notebook.
---- On the command line or at a prompt nothing moves, and the event still fires.
+--- A notebook on no window opens in the current one, or in a normal one when the
+--- current one floats. On the command line, at a prompt or with an operator
+--- pending nothing moves, and the event still fires.
 local function focus_preview(bufnr, decoded)
   local row = cells.line_row(bufnr, decoded.index, decoded.line, decoded.tail)
   if not row then
     return
   end
   local mode = vim.api.nvim_get_mode()
-  if not mode.blocking and not mode.mode:match("^[cr]") then
+  -- a pending operator would take its motion in the notebook
+  if not mode.blocking and not mode.mode:match("^[cr]") and not mode.mode:match("^no") then
     local cur = vim.api.nvim_get_current_win()
     local win = notebook_win(bufnr) or vim.fn.win_findbuf(bufnr)[1]
     if win ~= cur and mode.mode:match("^[iR]") then
       vim.cmd.stopinsert()
     end
-    -- 'winfixbuf' or the cmdline window can refuse the switch
-    if not win and pcall(vim.api.nvim_win_set_buf, cur, bufnr) then
-      win = cur
-    elseif win and win ~= cur then
+    if not win then
+      win = normal_win(cur)
+      -- 'winfixbuf' or the cmdline window can refuse the switch
+      if win and not pcall(vim.api.nvim_win_set_buf, win, bufnr) then
+        win = nil
+      end
+    end
+    if win and win ~= cur then
       pcall(vim.api.nvim_set_current_win, win)
     end
     if win and cells.place_line(win, bufnr, decoded.index, decoded.line, decoded.tail, decoded.ratio) then

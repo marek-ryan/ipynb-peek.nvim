@@ -574,6 +574,43 @@ describe("M.open / M.close regressions", function()
       assert.are.same({ cell = 1, line = 31 }, { cell = events[3].cell, line = events[3].line })
     end)
 
+    it("leaves a pending operator in its own buffer", function()
+      long_notebook()
+      local nb_win = vim.api.nvim_get_current_win()
+      local before = vim.api.nvim_win_get_cursor(nb_win)[1]
+      vim.cmd("vsplit")
+      vim.cmd("enew")
+      local other_win = vim.api.nvim_get_current_win()
+      local get_mode = vim.api.nvim_get_mode
+      vim.api.nvim_get_mode = function()
+        return { mode = "no", blocking = false }
+      end
+
+      focus(30)
+      vim.api.nvim_get_mode = get_mode
+      assert.are.equal(other_win, vim.api.nvim_get_current_win())
+      assert.are.equal(before, vim.api.nvim_win_get_cursor(nb_win)[1])
+      assert.are.equal(0, #requests)
+      assert.are.same({ cell = 1, line = 31 }, { cell = events[1].cell, line = events[1].line })
+    end)
+
+    it("shows a hidden notebook in a normal window, not in the current float", function()
+      local bufnr = long_notebook()
+      local main = vim.api.nvim_get_current_win()
+      vim.cmd("enew")
+      local fbuf = vim.api.nvim_create_buf(false, true)
+      local float = vim.api.nvim_open_win(fbuf, true, { relative = "editor", row = 1, col = 1, width = 20, height = 3 })
+
+      focus(7)
+      local cur, in_float = vim.api.nvim_get_current_win(), vim.api.nvim_win_get_buf(float)
+      vim.api.nvim_win_close(float, true)
+      assert.are.equal(fbuf, in_float)
+      assert.are.equal(main, cur)
+      assert.are.equal(bufnr, vim.api.nvim_win_get_buf(main))
+      assert.are.equal(8, vim.api.nvim_win_get_cursor(main)[1])
+      assert.are.equal(1, #events)
+    end)
+
     it("ignores a cell that is not there", function()
       long_notebook()
       focus(1, { index = 4 })
