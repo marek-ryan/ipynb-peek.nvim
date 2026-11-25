@@ -534,6 +534,65 @@ describe("M.open / M.close regressions", function()
     last_start_opts.on_exit()
     assert.are.equal("idle", session.state)
   end)
+
+  it("repaints status signs after a caching statuscolumn has dropped the old ones", function()
+    local bufnr = make_buffer({ "# %%", "1" }, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+
+    -- like snacks.statuscolumn: signs are read once and kept until the cache is wiped
+    local cache, shown = {}, {}
+    _G.ipynb_peek_test_statuscolumn = function()
+      local lnum = vim.v.lnum
+      if cache[lnum] == nil then
+        local marks = vim.api.nvim_buf_get_extmarks(
+          bufnr,
+          -1,
+          { lnum - 1, 0 },
+          { lnum - 1, -1 },
+          { details = true, type = "sign" }
+        )
+        cache[lnum] = marks[1] and vim.trim(marks[1][4].sign_text) or ""
+      end
+      shown[lnum] = cache[lnum]
+      return cache[lnum] .. " "
+    end
+    local win = vim.api.nvim_get_current_win()
+    vim.wo[win].statuscolumn = "%!v:lua.ipynb_peek_test_statuscolumn()"
+
+    local client_stub = package.loaded["ipynb-peek.client"]
+    local debounce = client_stub.debounce
+    local pending = {}
+    client_stub.debounce = function(key, _, callback)
+      pending[key] = callback
+    end
+
+    last_start_opts.on_event({ type = "cell_status", index = 0, status = "busy", has_error = false })
+    vim.cmd.redraw()
+    assert.are.equal("●", shown[1])
+    last_start_opts.on_event({
+      type = "cell_status",
+      index = 0,
+      status = "idle",
+      execution_count = 1,
+      duration_ms = 3,
+      has_error = false,
+    })
+    last_start_opts.on_event({ type = "dag_status", stale = {} })
+    vim.cmd.redraw()
+    assert.are.equal("●", shown[1])
+
+    cache = {}
+    for _, callback in pairs(pending) do
+      callback()
+    end
+    vim.cmd.redraw()
+
+    client_stub.debounce = debounce
+    vim.wo[win].statuscolumn = ""
+    _G.ipynb_peek_test_statuscolumn = nil
+    assert.are.equal("✓", shown[1])
+  end)
 end)
 
 describe("M.start and start_on_run", function()

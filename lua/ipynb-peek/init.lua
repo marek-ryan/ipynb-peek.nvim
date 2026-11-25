@@ -829,6 +829,19 @@ local function refresh_all_statuses(bufnr)
   apply_cells_status(bufnr, list)
 end
 
+-- A statuscolumn that caches signs (snacks.statuscolumn keeps them for 50 ms) draws a
+-- sign that changed right after a redraw with its old look, and nothing redraws the
+-- line again. Setting the marks once more after the cache turns over fixes that.
+local STATUS_REPAINT_MS = 120
+
+local function repaint_statuses_later(bufnr)
+  client.debounce("status_repaint", STATUS_REPAINT_MS, function()
+    if session.bufnr == bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+      refresh_all_statuses(bufnr)
+    end
+  end)
+end
+
 local function open_file_at(path, line)
   if type(path) ~= "string" or vim.fn.filereadable(path) ~= 1 then
     vim.notify("[ipynb-peek] can't open " .. tostring(path), vim.log.levels.WARN)
@@ -923,9 +936,11 @@ local function handle_event(bufnr, decoded)
   elseif etype == "dag_status" then
     runtime.set_stale(decoded.stale or {})
     refresh_all_statuses(bufnr)
+    repaint_statuses_later(bufnr)
   elseif etype == "cell_status" and type(decoded.index) == "number" then
     runtime.set_cell(decoded)
     apply_cell_status(bufnr, decoded)
+    repaint_statuses_later(bufnr)
     local waiter = run_all_waiters[decoded.index]
     if waiter and decoded.status == "idle" then
       run_all_waiters[decoded.index] = nil
@@ -934,6 +949,7 @@ local function handle_event(bufnr, decoded)
   elseif etype == "cells_status" and type(decoded.cells) == "table" then
     runtime.set_all(decoded.cells)
     apply_cells_status(bufnr, decoded.cells)
+    repaint_statuses_later(bufnr)
   end
 end
 
