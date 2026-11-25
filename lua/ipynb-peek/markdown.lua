@@ -169,8 +169,10 @@ local function set_window_options(win)
 end
 
 --- Creates the python parser of notebook buffer {buf} with the cell injection
---- added to its injection query. Runs on read, before 'filetype' starts
---- treesitter, so later get_parser() calls reuse this parser.
+--- added to its injection query, so later get_parser() calls reuse it. Runs on
+--- read before the lines go in: on a reload 'filetype' is still python, and a
+--- treesitter foldexpr evaluated on that change would create a parser without
+--- the injection first.
 function M.attach(buf)
   if not initialized then
     return

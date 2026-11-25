@@ -524,6 +524,7 @@ function M.read_buffer(bufnr, path)
     lines = { "# %%", "" }
   end
 
+  markdown.attach(bufnr)
   local prev_modifiable = vim.bo[bufnr].modifiable
   local prev_undolevels = vim.bo[bufnr].undolevels
   vim.bo[bufnr].modifiable = true
@@ -532,7 +533,6 @@ function M.read_buffer(bufnr, path)
   vim.bo[bufnr].undolevels = prev_undolevels
   vim.bo[bufnr].modifiable = prev_modifiable
 
-  markdown.attach(bufnr)
   vim.b[bufnr].ipynb_state = state
   vim.bo[bufnr].filetype = "python"
   vim.bo[bufnr].modified = false

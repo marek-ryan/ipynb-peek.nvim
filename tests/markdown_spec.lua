@@ -136,6 +136,39 @@ describe("markdown cells", function()
     vim.cmd("bwipeout! " .. bufnr)
   end)
 
+  it("keeps the injection when a treesitter foldexpr runs during a reload", function()
+    ipynb.setup_autocmds()
+    local path = vim.fn.tempname() .. ".ipynb"
+    vim.fn.writefile({ ipynb.encode_notebook(ipynb.from_lines(lines)) }, path)
+    vim.wo.foldmethod = "expr"
+    vim.wo.foldexpr = "v:lua.vim.treesitter.foldexpr()"
+    vim.cmd("edit " .. vim.fn.fnameescape(path))
+    local bufnr = vim.api.nvim_get_current_buf()
+    local function check(heading)
+      vim.treesitter.start(bufnr, "python")
+      local parser = vim.treesitter.get_parser(bufnr, "python")
+      parser:parse(true)
+      assert.is_not_nil(parser:children().ipynb_markdown)
+      assert.is_true(has_capture(bufnr, 1, 4, "markup.heading.1"))
+      assert.are.equal("# # " .. heading, vim.api.nvim_buf_get_lines(bufnr, 1, 2, false)[1])
+    end
+    check("Title")
+    vim.cmd("edit!")
+    check("Title")
+
+    local changed = vim.deepcopy(lines)
+    changed[2] = "# # Changed"
+    vim.fn.writefile({ ipynb.encode_notebook(ipynb.from_lines(changed)) }, path)
+    vim.uv.fs_utime(path, os.time() + 5, os.time() + 5)
+    vim.bo[bufnr].autoread = true
+    vim.cmd("checktime " .. bufnr)
+    check("Changed")
+
+    vim.wo.foldmethod = "manual"
+    vim.wo.foldexpr = "0"
+    vim.cmd("bwipeout! " .. bufnr)
+  end)
+
   it("keeps nvim-treesitter's indentexpr on the python tree", function()
     local indent = package.loaded["nvim-treesitter.indent"]
     assert.is_true(indent.comment_parsers.ipynb_markdown)
