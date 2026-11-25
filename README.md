@@ -274,7 +274,27 @@ The preview follows the cursor line, not only its cell. The line (code) or block
 
 `python/sync.js` adds eased scrolling, interpolation inside paragraphs and between anchors, a highlight on the cursor line, and a one-second hands-off after you scroll the page yourself. Delete it and the page falls back to the plain jump.
 
-With `line_sync = "both"` (the default) the sync also runs the other way. Scroll the page and the line at the cursor's height in the Neovim window becomes the cursor line, at the same height. Click a code line or markdown block and the cursor jumps there, at the height you clicked as far as `scrolloff` allows. Clicks on links, buttons and outputs and text selections are left alone, and a double click moves the cursor once, on its first click. Any scroll the page did not make itself counts as yours, so a find-in-page jump moves the cursor too. The cursor only follows in normal mode. `:IpynbPeekSync off|forward|both` switches the mode for the session.
+With `line_sync = "both"` (the default) the sync also runs the other way. Scroll the page and the line at the cursor's height in the Neovim window becomes the cursor line, at the same height. Click a code line or markdown block and the cursor jumps there, at the height you clicked as far as `scrolloff` allows. Clicks on links, buttons and outputs and text selections are left alone, and a double click moves the cursor once, on its first click (see below). Any scroll the page did not make itself counts as yours, so a find-in-page jump moves the cursor too. The cursor only follows in normal mode. `:IpynbPeekSync off|forward|both` switches the mode for the session.
+
+### Double click to edit
+
+A double click on a code line or markdown block, or on an output for its cell's first code line, brings the notebook up in Neovim under every `line_sync` setting. The cursor goes to that line as a click puts it, and the window that shows the notebook becomes current, in another tabpage too; a notebook on no window opens in the current one. An insert begun in another buffer ends there. On the command line or at a prompt nothing moves. Double clicks on links, buttons and form fields do nothing, and a double-click drag still selects words.
+
+Neovim cannot raise its own terminal, so the plugin then fires `User IpynbPeekFocus` with `data = { bufnr, cell, line }` (1-based cell, buffer line) for your config to do it. Kitty on Hyprland 0.57, outside tmux:
+
+```lua
+vim.api.nvim_create_autocmd("User", {
+  pattern = "IpynbPeekFocus",
+  callback = function()
+    local kitty = vim.env.KITTY_PID
+    if kitty and vim.env.HYPRLAND_INSTANCE_SIGNATURE and not vim.env.SSH_TTY then
+      vim.system({ "hyprctl", "dispatch", ('hl.dsp.focus({ window = "pid:%s" })'):format(kitty) })
+    end
+  end,
+})
+```
+
+Inside tmux, switch the most recent client to `$TMUX_PANE` first and raise the window that hosts that client.
 
 ### Theme
 
