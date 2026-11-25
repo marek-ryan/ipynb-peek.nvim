@@ -512,5 +512,103 @@ class TestOutputFrames(unittest.TestCase):
         self.assertIn(link, doc)
 
 
+class TestTheme(unittest.TestCase):
+    def test_theme_css_maps_palette_and_rejects_injection(self):
+        css = render.theme_css(
+            {
+                "mode": "dark",
+                "colors": {"bg": "#1E2127", "k": "#c678dd", "s": "red;}body{x:1", "h1": "#e06c75"},
+                "italic": ["k", "bogus"],
+                "bold": [1, "nf"],
+            }
+        )
+        self.assertTrue(css.startswith(":root{color-scheme:dark;--bg:#1e2127;"))
+        self.assertIn("--hl-k:#c678dd", css)
+        self.assertIn("--hl-k-fs:italic", css)
+        self.assertIn("--hl-c-fs:normal", css)
+        self.assertIn("--hl-nf-fw:700", css)
+        self.assertIn("--h1:#e06c75", css)
+        # an auto token color the palette lacks must not leak through
+        self.assertIn("--hl-s:initial", css)
+        self.assertNotIn("red", css)
+        self.assertNotIn("bogus", css)
+        self.assertEqual(css.count("{"), 2)
+        self.assertTrue(css.endswith("}a{color:var(--link)}"))
+        self.assertEqual(render.theme_css({"mode": "sepia"}), "")
+        self.assertEqual(render.theme_css(None), "")
+
+    def test_theme_css_falls_back_to_stock_scheme(self):
+        css = render.theme_css({"mode": "light", "colors": []})
+        self.assertIn("color-scheme:light;--bg:#ffffff;--fg:#1f2328", css)
+        self.assertIn("--code-bg:var(--surface)", css)
+
+    @unittest.skipUnless(render.HAS_PYGMENTS, "pygments not installed")
+    def test_tokens_use_theme_variables(self):
+        css = render.pygments_css()
+        self.assertIn("--hl-k:#cf222e", css)
+        self.assertIn(".codehilite .kn{color:var(--hl-kn,var(--hl-k))", css)
+        self.assertIn("font-style:var(--hl-c-fs,italic)", css)
+        out = render.highlight_code("print(f(x), d[0])")
+        self.assertIn('<span class="n fc">f</span><span class="p pb">(</span>', out)
+        self.assertIn('<span class="p pb">)</span><span class="p">,</span>', out)
+        self.assertIn('<span class="n">d</span><span class="p pb">[</span>', out)
+
+    @unittest.skipUnless(render.HAS_PYGMENTS, "pygments not installed")
+    def test_tokens_tagged_like_treesitter_captures(self):
+        out = render.highlight_code(
+            "import pandas as pd\n"
+            "class A:\n"
+            "    def __init__(self, a: dict[str, int] = None, *rest, b=x.y, **kw):\n"
+            "        super().__init__(a, key=b == 1)\n"
+            "        return pd.DataFrame(index=None).head(n=-3) if a else lambda q, r=2: q\n"
+            "with open(p) as fh: pass\n"
+        )
+        tagged = re.findall(r'<span class="([^"]+ [^"]+)">([^<]*)</span>', out)
+        self.assertEqual(
+            [pair for pair in tagged if pair[0] != "p pb"],
+            [
+                ("k kn", "as"), ("k kty", "class"), ("k kfn", "def"), ("fm ct", "__init__"),
+                ("n pa", "a"), ("kc cb", "None"), ("n pa", "rest"), ("n pa", "b"), ("n pa", "kw"),
+                ("n pa", "key"), ("k kre", "return"), ("n ct", "DataFrame"), ("n pa", "index"),
+                ("kc cb", "None"), ("n fc", "head"), ("n pa", "n"), ("k kif", "if"), ("k kif", "else"),
+                ("k kfn", "lambda"), ("n pa", "q"), ("n pa", "r"),
+            ],
+        )
+        self.assertIn('<span class="n">x</span><span class="p">.</span><span class="n">y</span>', out)
+        self.assertIn('<span class="k">as</span> <span class="n">fh</span>', out)
+        self.assertNotIn('class="o">.<', out)
+        deco = render.highlight_code("@lru_cache(maxsize=None)\ndef f(): pass")
+        self.assertIn('<span class="n pa">maxsize</span>', deco)
+        lines = render.highlight_code("x = '''a\nb'''\nf(x)", first_line=0)
+        self.assertEqual(lines.count('class="ln"'), 3)
+        self.assertIn('<span class="n fc">f</span>', lines)
+
+    def test_theme_css_drops_parent_flags_the_child_lacks(self):
+        css = render.theme_css(
+            {
+                "mode": "dark",
+                "colors": {"k": "#c678dd", "kn": "#e06c75", "n": "#abb2bf", "pa": "#ac3a3a"},
+                "italic": ["k", "n", "pa"],
+                "bold": ["k"],
+            }
+        )
+        self.assertIn("--hl-kn-fs:normal", css)
+        self.assertIn("--hl-kn-fw:400", css)
+        self.assertNotIn("--hl-pa-fs:normal", css)
+        # a child the palette lacks takes the parent's color and flags as they are
+        self.assertNotIn("--hl-kfn-fs", css)
+
+    def test_render_document_embeds_theme(self):
+        cells = [{"cell_type": "markdown", "source": "# Hi"}]
+        css = render.theme_css({"mode": "dark", "colors": {"bg": "#101010"}})
+        for export in (False, True):
+            doc = render.render_document(cells, title="t", export=export, theme=css)
+            self.assertIn(f'<style id="theme">{css}</style>', doc)
+        auto = render.render_document(cells, title="t")
+        self.assertIn('<style id="theme"></style>', auto)
+        # the auto theme keeps the browser's link colors
+        self.assertNotRegex(auto, r"[}\s]a\{color")
+
+
 if __name__ == "__main__":
     unittest.main()

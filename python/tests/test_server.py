@@ -413,6 +413,24 @@ class TestHTTPAndSecurity(unittest.TestCase):
         self.assertFalse(self.session.cmd_sync({"cells": "not-a-list"})["ok"])
         self.assertFalse(self.session.cmd_execute({"index": -1, "code": "1"})["ok"])
 
+    def test_theme_reaches_page_events_and_export(self):
+        self.session.cmd_render({"cells": [{"cell_type": "code", "source": "x = 1"}]})
+        sse = self.session.add_sse_client()
+        palette = {"mode": "dark", "colors": {"bg": "#1e2127", "k": "#c678dd"}}
+        self.assertTrue(self.session.dispatch({"type": "theme", **palette})["ok"])
+        event, data = list(sse.queue)[-1]
+        self.assertEqual(event, "theme")
+        self.assertIn("--bg:#1e2127", data)
+        _, body, _ = self._req("GET", f"/?token={self.token}")
+        self.assertIn(b'<style id="theme">:root{color-scheme:dark;--bg:#1e2127', body)
+        _, export, _ = self._req("GET", f"/export?token={self.token}")
+        self.assertIn(b"--hl-k:#c678dd", export)
+
+        self.session.dispatch({"type": "theme", "mode": "auto"})
+        self.assertEqual(list(sse.queue)[-1], ("theme", ":root{}"))
+        _, body, _ = self._req("GET", f"/?token={self.token}")
+        self.assertIn(b'<style id="theme"></style>', body)
+
 
 class TestStdioProtocol(unittest.TestCase):
     def _spawn(self, *args: str):

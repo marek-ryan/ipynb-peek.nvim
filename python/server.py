@@ -242,6 +242,7 @@ class NotebookSession:
         self.kernel_name: str = "python3"
         self.active_index: int | None = None
         self.cursor: dict[str, Any] | None = None
+        self.theme_css: str = ""
 
         self.cells: list[dict[str, Any]] = []
         self.analysis: list[dict[str, Any]] = []
@@ -331,6 +332,7 @@ class NotebookSession:
                 nonce=nonce,
                 own_port=self.port,
                 live_outputs=self._frame_keys(),
+                theme=self.theme_css,
             )
 
     def _broadcast_cell(self, idx: int) -> None:
@@ -510,6 +512,14 @@ class NotebookSession:
                 self.active_index = idx
                 self.cursor = payload
             self.broadcast_sse("cursor", json.dumps(echo or payload))
+        return {"ok": True}
+
+    def cmd_theme(self, msg: dict[str, Any]) -> dict[str, Any]:
+        css = render.theme_css(msg)
+        with self.lock:
+            self.theme_css = css
+        # an empty event is never dispatched, so the auto theme goes out as an empty rule
+        self.broadcast_sse("theme", css or ":root{}")
         return {"ok": True}
 
     def cmd_dag_query(self, msg: dict[str, Any]) -> dict[str, Any]:
@@ -1105,6 +1115,7 @@ class NotebookSession:
             "variables": self.cmd_variables,
             "input": self.cmd_input,
             "cursor": self.cmd_cursor,
+            "theme": self.cmd_theme,
             "export": self.cmd_export,
             "print": self.cmd_print,
         }
@@ -1238,6 +1249,9 @@ def make_handler(session: NotebookSession):
                 self._write_sse("full", session.render_notebook_html())
                 with session.lock:
                     cursor = session.cursor
+                    theme = session.theme_css
+                if theme:
+                    self._write_sse("theme", theme)
                 if cursor:
                     self._write_sse("cursor", json.dumps(cursor))
                 while not session.shutdown_event.is_set():

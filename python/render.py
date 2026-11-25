@@ -492,6 +492,7 @@ def highlight_code(code: str, language: str = "python", first_line: int | None =
     except Exception:
         lexer = _PygTextLexer()
     highlighted = _pyg_highlight(code, lexer, _PygHtmlFormatter(nowrap=True)).rstrip("\n")
+    highlighted = _tag_tokens(highlighted)
     if first_line is not None:
         # pygments drops leading blank lines, so the first rendered line sits lower
         skipped = len(code) - len(code.lstrip("\n"))
@@ -499,25 +500,218 @@ def highlight_code(code: str, language: str = "python", first_line: int | None =
     return f'<pre class="codehilite"><code>{highlighted}</code></pre>'
 
 
+_SPAN_RE = re.compile(r'<span class="([^"]+)">([^<]*)</span>|[^<]+')
+_BRACKET_RUN_RE = re.compile(r"[()\[\]{}]+|[^()\[\]{}]+")
+# keywords pygments lumps under k that treesitter captures apart, by palette key
+_KEYWORD_KEYS = {
+    **dict.fromkeys(("def", "lambda"), "kfn"),
+    "class": "kty",
+    **dict.fromkeys(("return", "yield"), "kre"),
+    **dict.fromkeys(("if", "elif", "else"), "kif"),
+    **dict.fromkeys(("for", "while", "break", "continue"), "klo"),
+    **dict.fromkeys(("try", "except", "finally", "raise"), "kex"),
+    **dict.fromkeys(("async", "await"), "kco"),
+}
+_CALLEE_CLASSES = frozenset(("n", "nb", "bp", "nc", "nd", "fm", "n fc", "n ct"))
+
+
+def _tag_tokens(highlighted: str) -> str:
+    """Retag pygments spans where editor colorschemes are finer grained:
+    brackets, calls and constructors, parameters, `.`, None and keyword kinds."""
+    matches = list(_SPAN_RE.finditer(highlighted))
+    if sum(len(m.group(0)) for m in matches) != len(highlighted):
+        return highlighted
+    toks: list[list[str]] = []  # [classes, text], classes "" for bare text
+    for m in matches:
+        if m.group(1) == "p":
+            toks += [["p pb" if run[0] in "()[]{}" else "p", run] for run in _BRACKET_RUN_RE.findall(m.group(2))]
+        elif m.group(1):
+            toks.append([m.group(1), m.group(2)])
+        else:
+            toks.append(["", m.group(0)])
+
+    frames: list[str] = []  # per open bracket: "def", "call" or ""
+    seen: list[int] = []  # indexes of the tokens that are not whitespace
+    pending_def = importing = False
+    lambda_depth: int | None = None
+    for i, tok in enumerate(toks):
+        cls, text = tok
+        if "\n" in text:
+            importing = False
+        if not text.strip():
+            continue
+        prev = toks[seen[-1]] if seen else ["", ""]
+        before = toks[seen[-2]][1] if len(seen) > 1 else ""
+        in_params = bool(frames) and frames[-1] == "def" or lambda_depth == len(frames)
+        if cls == "n" and in_params and prev[1] in ("(", ",", "*", "**", "lambda"):
+            tok[0] = "n pa"
+        elif cls == "o" and text == ".":
+            tok[0] = "p"
+        elif cls == "o" and text.startswith("=") and not text.startswith("=="):
+            if frames and frames[-1] == "call" and prev[0] == "n" and before[-1:] in ("(", ","):
+                prev[0] = "n pa"
+        elif cls == "kc" and text == "None":
+            tok[0] = "kc cb"
+        elif cls == "kn":
+            importing = True
+        elif cls == "k":
+            pending_def = pending_def or text == "def"
+            if text == "lambda":
+                lambda_depth = len(frames)
+            tok[0] = "k kn" if text == "as" and importing else f"k {_KEYWORD_KEYS[text]}" if text in _KEYWORD_KEYS else cls
+        elif cls == "fm" and pending_def and text in ("__init__", "__new__"):
+            tok[0] = "fm ct"
+        elif cls == "p" and text == ":" and lambda_depth == len(frames):
+            lambda_depth = None
+        elif cls == "p pb":
+            for j, char in enumerate(text):
+                if char in "([{":
+                    if j == 0 and toks[i - 1] is prev and prev[0] == "n" and char == "(":
+                        prev[0] = "n ct" if prev[1][:1].isupper() else "n fc"
+                    callee = text[j - 1] in ")]" if j else toks[i - 1] is prev and (prev[0] in _CALLEE_CLASSES or prev[1][-1:] in ")]")
+                    frames.append("def" if pending_def and char == "(" else "call" if char == "(" and callee else "")
+                    pending_def = False
+                elif frames:
+                    frames.pop()
+        seen.append(i)
+    return "".join(f'<span class="{cls}">{text}</span>' if cls else text for cls, text in toks)
+
+
+# palette key -> pygments classes it colors, and the key it falls back to
+_TOKEN_CLASSES: tuple[tuple[str, str, str | None], ...] = (
+    ("k", "k kd kr kp", None),
+    ("kn", "kn", "k"),
+    ("ow", "ow", "k"),
+    ("kc", "kc", None),
+    ("kt", "kt", None),
+    ("s", "s s1 s2 sa sb sc dl sh sx ss", None),
+    ("sd", "sd", "s"),
+    ("sr", "sr", "s"),
+    ("se", "se", None),
+    ("si", "si", None),
+    ("c", "c c1 cm ch cs cp cpf", None),
+    ("m", "m mi mh mo mb il", None),
+    ("mf", "mf", "m"),
+    ("nf", "nf fm", None),
+    ("nc", "nc", "nf"),
+    ("nb", "nb", None),
+    ("bp", "bp", "nb"),
+    ("ne", "ne", None),
+    ("nn", "nn", None),
+    ("nd", "nd", None),
+    ("vm", "vm", None),
+    ("n", "n", None),
+    ("fc", "fc", None),
+    ("o", "o", None),
+    ("p", "p", None),
+    ("pb", "pb", "p"),
+    ("pa", "pa", "n"),
+    ("ct", "ct", "fc"),
+    ("cb", "cb", "kc"),
+    ("kfn", "kfn", "k"),
+    ("kty", "kty", "k"),
+    ("kre", "kre", "k"),
+    ("kif", "kif", "k"),
+    ("klo", "klo", "k"),
+    ("kex", "kex", "k"),
+    ("kco", "kco", "k"),
+)
+_TOKEN_KEYS = frozenset(key for key, _, _ in _TOKEN_CLASSES)
+_AUTO_TOKENS = {
+    "light": "--hl-k:#cf222e;--hl-s:#0a3069;--hl-m:#0550ae;--hl-nf:#8250df;--hl-nb:#953800",
+    "dark": "--hl-k:#ff7b72;--hl-s:#a5d6ff;--hl-m:#79c0ff;--hl-nf:#d2a8ff;--hl-nb:#ffa657",
+}
+
+
+def _token_rule(key: str, classes: str, parent: str | None) -> str:
+    def var(prop: str, default: str = "") -> str:
+        fallback = f"var(--hl-{parent}{prop})" if parent else default
+        return f"var(--hl-{key}{prop}{',' + fallback if fallback else ''})"
+
+    selector = ",".join(f".codehilite .{cls}" for cls in classes.split())
+    style = "italic" if key == "c" else ""
+    return f"{selector}{{color:{var('')};font-style:{var('-fs', style)};font-weight:{var('-fw')}}}"
+
+
 def pygments_css() -> str:
+    """Token colors as --hl-* variables, so a theme can swap them without new rules."""
     if not HAS_PYGMENTS:
         return ""
     return (
-        ".codehilite .k,.codehilite .kn,.codehilite .kd,.codehilite .ow{color:#cf222e}"
-        ".codehilite .s,.codehilite .s1,.codehilite .s2,.codehilite .sa,"
-        ".codehilite .sb,.codehilite .sd{color:#0a3069}"
-        ".codehilite .c,.codehilite .c1,.codehilite .cm{color:var(--muted);font-style:italic}"
-        ".codehilite .mi,.codehilite .mf,.codehilite .mh,.codehilite .mo{color:#0550ae}"
-        ".codehilite .nf,.codehilite .nc{color:#8250df}"
-        ".codehilite .nb,.codehilite .bp{color:#953800}"
-        "@media(prefers-color-scheme:dark){"
-        ".codehilite .k,.codehilite .kn,.codehilite .kd,.codehilite .ow{color:#ff7b72}"
-        ".codehilite .s,.codehilite .s1,.codehilite .s2,.codehilite .sa,"
-        ".codehilite .sb,.codehilite .sd{color:#a5d6ff}"
-        ".codehilite .mi,.codehilite .mf,.codehilite .mh,.codehilite .mo{color:#79c0ff}"
-        ".codehilite .nf,.codehilite .nc{color:#d2a8ff}"
-        ".codehilite .nb,.codehilite .bp{color:#ffa657}}"
+        f":root{{{_AUTO_TOKENS['light']};--hl-c:var(--muted)}}"
+        f"@media(prefers-color-scheme:dark){{:root{{{_AUTO_TOKENS['dark']}}}}}"
+        + "".join(_token_rule(*entry) for entry in _TOKEN_CLASSES)
     )
+
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_THEME_BASE: dict[str, dict[str, str]] = {
+    "light": {
+        "bg": "#ffffff", "fg": "#1f2328", "surface": "#f6f8fa", "accent": "#0969da",
+        "ok": "#1a7f37", "warn": "#9a6700", "err": "#cf222e",
+    },
+    "dark": {
+        "bg": "#0d1117", "fg": "#e6edf3", "surface": "#161b22", "accent": "#58a6ff",
+        "ok": "#3fb950", "warn": "#d29922", "err": "#f85149",
+    },
+}
+# page variable -> palette key and the value used when the palette lacks it
+_THEME_DERIVED: tuple[tuple[str, str, str], ...] = (
+    ("code-bg", "code_bg", "var(--surface)"),
+    ("border", "border", "color-mix(in srgb,var(--fg) 18%,var(--bg))"),
+    ("muted", "muted", "color-mix(in srgb,var(--fg) 62%,var(--bg))"),
+    ("link", "link", "var(--accent)"),
+    ("active-bd", "active", "var(--accent)"),
+    ("stale-bd", "stale", "var(--warn)"),
+    ("stale-bg", "stale_bg", "color-mix(in srgb,var(--stale-bd) 14%,var(--bg))"),
+)
+_THEME_OPTIONAL = ("h1", "h2", "h3", "h4", "h5", "h6", "raw")
+
+
+def theme_css(theme: dict[str, Any] | None) -> str:
+    """Page variables for an editor palette: {"mode": "dark" | "light",
+    "colors": {key: "#rrggbb"}, "italic": [keys], "bold": [keys]}.
+
+    Returns "" (the browser's light/dark scheme) for anything else.
+    Only #rrggbb values pass, so a palette cannot inject CSS.
+    """
+    if not isinstance(theme, dict) or theme.get("mode") not in _THEME_BASE:
+        return ""
+    mode = theme["mode"]
+    raw = theme.get("colors")
+    colors = {
+        key: value.lower()
+        for key, value in (raw.items() if isinstance(raw, dict) else ())
+        if isinstance(key, str) and isinstance(value, str) and _HEX_COLOR_RE.match(value)
+    }
+
+    def keys(field: str) -> set[str]:
+        val = theme.get(field)
+        return {k for k in val if isinstance(k, str)} if isinstance(val, list) else set()
+
+    italic, bold = keys("italic"), keys("bold")
+    decls = [f"color-scheme:{mode}"]
+    decls += [f"--{name}:{colors.get(name, base)}" for name, base in _THEME_BASE[mode].items()]
+    decls += [f"--{name}:{colors.get(key, default)}" for name, key, default in _THEME_DERIVED]
+    decls += [f"--{key}:{colors[key]}" for key in _THEME_OPTIONAL if key in colors]
+    for key, _, _ in _TOKEN_CLASSES:
+        if key in colors:
+            decls.append(f"--hl-{key}:{colors[key]}")
+        elif f"--hl-{key}:" in _AUTO_TOKENS[mode] or key == "c":
+            decls.append(f"--hl-{key}:initial")
+    decls += [f"--hl-{key}-fs:italic" for key in sorted(italic & _TOKEN_KEYS)]
+    if "c" not in italic:
+        decls.append("--hl-c-fs:normal")
+    decls += [f"--hl-{key}-fw:700" for key in sorted(bold & _TOKEN_KEYS)]
+    # var() would hand a child the parent's italic or bold even when its own group drops it
+    for key, _, parent in _TOKEN_CLASSES:
+        if parent and key in colors:
+            if parent in italic and key not in italic:
+                decls.append(f"--hl-{key}-fs:normal")
+            if parent in bold and key not in bold:
+                decls.append(f"--hl-{key}-fw:400")
+    decls.append("scrollbar-color:var(--border) var(--bg)")
+    return ":root{" + ";".join(decls) + "}a{color:var(--link)}"
 
 
 def render_math(tex: str, display: bool = False) -> str:
@@ -1201,10 +1395,12 @@ def render_document(
     nonce: str = "",
     own_port: int = 0,
     live_outputs: Mapping[int, int] | None = None,
+    theme: str = "",
 ) -> str:
     """Render full standalone HTML document from page.html template.
 
     A nonce marks the live inline script for the page's Content-Security-Policy.
+    `theme` is CSS from theme_css(); exports keep it.
     """
     with open(_TEMPLATE_PATH, "r", encoding="utf-8") as fh:
         template = fh.read()
@@ -1245,5 +1441,6 @@ def render_document(
 
     doc = doc.replace("{{TITLE}}", html.escape(title))
     doc = doc.replace("{{PYGMENTS_CSS}}", pygments_css())
+    doc = doc.replace("{{THEME_CSS}}", theme)
     doc = doc.replace("{{CELLS}}", "\n".join(cell_fragments))
     return doc
