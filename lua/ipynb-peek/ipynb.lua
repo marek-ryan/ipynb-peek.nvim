@@ -258,14 +258,12 @@ local function find_exact_unused(prev_cells, used_prev, cell_type, source)
   return nil, nil
 end
 
---- Pairs each parsed cell with the previous notebook cell it continues: the
---- same type and source at its position, then anywhere, then the same type at
---- its position. Saves take outputs and ids from the match.
-function M.match_cells(parsed, sources, prev_cells)
+--- Only the first `positional` entries of `prev_cells` can match by position.
+local function reconcile_cells(parsed, sources, prev_cells, positional)
   local matched, used_prev = {}, {}
 
   for i, cell in ipairs(parsed) do
-    local prev = prev_cells[i]
+    local prev = i <= positional and prev_cells[i] or nil
     if prev and prev.cell_type == cell.cell_type and prev.source == sources[i] then
       matched[i] = prev
       used_prev[i] = true
@@ -283,14 +281,68 @@ function M.match_cells(parsed, sources, prev_cells)
   end
 
   for i, cell in ipairs(parsed) do
-    local prev = prev_cells[i]
+    local prev = i <= positional and prev_cells[i] or nil
     if not matched[i] and prev and not used_prev[i] and prev.cell_type == cell.cell_type then
       matched[i] = prev
       used_prev[i] = true
     end
   end
 
-  return matched
+  return matched, used_prev
+end
+
+local function table_entries(list)
+  local out = {}
+  for _, item in ipairs(type(list) == "table" and list or {}) do
+    if type(item) == "table" then
+      out[#out + 1] = item
+    end
+  end
+  return out
+end
+
+--- Matches the buffer's cells against the stored ones. `detached` cells (dropped
+--- from the buffer since the last save) only come back on an exact match, e.g.
+--- after an undo or when a cut cell is pasted elsewhere.
+local function match_stored(state, parsed, sources)
+  local kept = table_entries(state.cells)
+  local pool = vim.list_extend(vim.list_extend({}, kept), table_entries(state.detached))
+  local matched, used = reconcile_cells(parsed, sources, pool, #kept)
+  return matched, used, pool, kept
+end
+
+--- Pairs each parsed cell with the entry of `prev_cells` a save would take its
+--- outputs and id from.
+function M.match_cells(parsed, sources, prev_cells)
+  return (reconcile_cells(parsed, sources, prev_cells, #prev_cells))
+end
+
+--- Rebuilds the stored cell list in buffer order, one entry per buffer cell, so
+--- an output report for buffer position i lands on the entry that cell saves
+--- with. The third result is false when the list already matched the buffer.
+local function align_cells(state, parsed, sources)
+  local matched, used, pool, kept = match_stored(state, parsed, sources)
+  local aligned, moved = {}, #parsed ~= #kept
+  for i, cell in ipairs(parsed) do
+    local entry = matched[i]
+    if not entry then
+      entry = { cell_type = cell.cell_type, metadata = vim.empty_dict() }
+      if cell.cell_type == "code" then
+        entry.execution_count = vim.NIL
+        entry.outputs = {}
+      end
+    end
+    moved = moved or entry ~= kept[i] or entry.source ~= sources[i]
+    entry.source = sources[i]
+    aligned[i] = entry
+  end
+  local detached = {}
+  for j, prev in ipairs(pool) do
+    if not used[j] then
+      detached[#detached + 1] = prev
+    end
+  end
+  return aligned, detached, moved
 end
 
 local function build_nb_cell(cell, source, prev, used_ids)
@@ -333,7 +385,6 @@ end
 
 function M.from_lines(lines, prev_state)
   prev_state = type(prev_state) == "table" and prev_state or {}
-  local prev_cells = type(prev_state.cells) == "table" and prev_state.cells or {}
   local parsed = cells.parse_lines(lines)
 
   local sources = {}
@@ -341,7 +392,7 @@ function M.from_lines(lines, prev_state)
     sources[i] = cells.display_source_from_lines(lines, cell)
   end
 
-  local matched = M.match_cells(parsed, sources, prev_cells)
+  local matched = match_stored(prev_state, parsed, sources)
   local used_ids = {}
   local nb_cells = {}
   for i, cell in ipairs(parsed) do
@@ -448,38 +499,39 @@ function M.update_cell_outputs(bufnr, index, execution_count, outputs)
   if type(index) ~= "number" or index < 0 then
     return
   end
-  local state = vim.b[bufnr].ipynb_state
-  if type(state) ~= "table" then
-    state = { nbformat = 4, nbformat_minor = 5, metadata = vim.empty_dict(), cells = {} }
-  end
-  state.cells = type(state.cells) == "table" and state.cells or {}
-
   local parsed, lines = cells.snapshot(bufnr)
   local pos = index + 1
-  local cell = parsed[pos]
-  local prev = state.cells[pos]
+  -- A report can arrive after its cell was deleted or turned into markdown.
+  if not parsed[pos] or parsed[pos].cell_type ~= "code" then
+    return
+  end
+  local state = vim.b[bufnr].ipynb_state
+  if type(state) ~= "table" then
+    state = { nbformat = 4, nbformat_minor = 5, metadata = vim.empty_dict() }
+  end
+
+  local sources = {}
+  for i, cell in ipairs(parsed) do
+    sources[i] = cells.display_source_from_lines(lines, cell)
+  end
+  local aligned, detached, moved = align_cells(state, parsed, sources)
+  local entry = aligned[pos]
   local new_ec = execution_count ~= nil and execution_count or vim.NIL
   local new_outputs = normalize_outputs(outputs)
   for _, output in ipairs(new_outputs) do
     split_output_lines(output)
   end
 
-  local changed = prev == nil
-    or prev.execution_count ~= new_ec
-    or not vim.deep_equal(prev.outputs or {}, new_outputs)
-  local cell_type = cell and cell.cell_type or prev and prev.cell_type or "code"
-  local source = cell and cells.display_source_from_lines(lines, cell) or prev and prev.source
+  local prev_ec = entry.execution_count == nil and vim.NIL or entry.execution_count
+  local changed = prev_ec ~= new_ec or not vim.deep_equal(entry.outputs or {}, new_outputs)
   -- A running cell reports many times; writing b:ipynb_state copies the whole notebook.
-  if not changed and prev.cell_type == cell_type and prev.source == source then
+  if not changed and not moved then
     return
   end
-
-  local entry = prev or { metadata = vim.empty_dict() }
-  entry.cell_type = cell_type
-  entry.source = source
   entry.execution_count = new_ec
   entry.outputs = new_outputs
-  state.cells[pos] = entry
+  state.cells = aligned
+  state.detached = #detached > 0 and detached or nil
   vim.b[bufnr].ipynb_state = state
   if changed and not vim.bo[bufnr].modified then
     vim.bo[bufnr].modified = true

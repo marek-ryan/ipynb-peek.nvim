@@ -259,3 +259,204 @@ describe("ipynb pure Lua reader/writer", function()
     os.remove(tmp)
   end)
 end)
+
+describe("ipynb output reports after cell edits", function()
+  local function code(id, source, ec, text)
+    return {
+      id = id,
+      cell_type = "code",
+      metadata = vim.empty_dict(),
+      execution_count = ec or vim.NIL,
+      outputs = text and { { output_type = "stream", name = "stdout", text = { text } } } or {},
+      source = { source },
+    }
+  end
+
+  local function md(id, source)
+    return { id = id, cell_type = "markdown", metadata = vim.empty_dict(), source = { source } }
+  end
+
+  local OLD_IDS = { c0 = true, m0 = true, c1 = true }
+  local path, bufnr, original
+
+  -- Buffer lines:
+  -- 1 "# %%"            2 "a = 1"      3 ""
+  -- 4 "# %% [markdown]" 5 "# # Title"  6 ""
+  -- 7 "# %%"            8 "b = 2"
+  before_each(function()
+    path = vim.fn.tempname() .. ".ipynb"
+    original = ipynb.encode_notebook({
+      nbformat = 4,
+      nbformat_minor = 5,
+      metadata = vim.empty_dict(),
+      cells = { code("c0", "a = 1", 1, "a\n"), md("m0", "# Title"), code("c1", "b = 2", 2, "b\n") },
+    })
+    vim.fn.writefile(vim.split(original, "\n", { plain = true }), path, "b")
+    bufnr = vim.api.nvim_create_buf(false, false)
+    vim.api.nvim_set_current_buf(bufnr)
+    ipynb.read_buffer(bufnr, path)
+  end)
+
+  after_each(function()
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+    os.remove(path)
+  end)
+
+  local function report(index, ec, text)
+    ipynb.update_cell_outputs(bufnr, index, ec, {
+      { output_type = "stream", name = "stdout", text = text },
+    })
+    local stored = vim.b[bufnr].ipynb_state.cells
+    local count = #require("ipynb-peek.cells").parse(bufnr)
+    assert.are.equal(count, #stored)
+    for i = 1, count do
+      assert.are.equal("table", type(stored[i]))
+    end
+  end
+
+  local function save()
+    ipynb.write_buffer(bufnr, path)
+    assert.is_false(vim.bo[bufnr].modified)
+    return table.concat(vim.fn.readfile(path, "b"), "\n")
+  end
+
+  --- Each expected cell is { source, outputs = { texts }, ec, id }; id = false
+  --- asks for a generated id that no original cell had.
+  local function assert_cells(saved, expected)
+    local decoded = vim.json.decode(saved)
+    assert.are.equal(#expected, #decoded.cells)
+    local seen = {}
+    for i, want in ipairs(expected) do
+      local got = decoded.cells[i]
+      assert.are.equal(want[1], table.concat(got.source), "source of cell " .. i)
+      if want.id then
+        assert.are.equal(want.id, got.id, "id of cell " .. i)
+      else
+        assert.is_nil(OLD_IDS[got.id], "id of cell " .. i)
+      end
+      assert.is_nil(seen[got.id])
+      seen[got.id] = true
+      if got.cell_type == "code" then
+        local texts = {}
+        for j, out in ipairs(got.outputs) do
+          texts[j] = table.concat(out.text)
+        end
+        assert.are.same(want.outputs or {}, texts, "outputs of cell " .. i)
+        assert.are.equal(want.ec or vim.NIL, got.execution_count, "execution_count of cell " .. i)
+      else
+        assert.is_nil(got.outputs)
+        assert.is_nil(want.outputs)
+      end
+    end
+  end
+
+  it("saves a new code cell's outputs after appending markdown and code", function()
+    vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "", "# %% [markdown]", "# notes", "", "# %%", "z = 3" })
+    report(4, 3, "z\n")
+    assert.is_true(vim.bo[bufnr].modified)
+    assert_cells(save(), {
+      { "a = 1", outputs = { "a\n" }, ec = 1, id = "c0" },
+      { "# Title", id = "m0" },
+      { "b = 2", outputs = { "b\n" }, ec = 2, id = "c1" },
+      { "notes", id = false },
+      { "z = 3", outputs = { "z\n" }, ec = 3, id = false },
+    })
+  end)
+
+  it("follows a cell pushed down by an insert above it", function()
+    vim.api.nvim_buf_set_lines(bufnr, 6, 6, false, { "# %%", "n = 0", "" })
+    report(3, 5, "b2\n")
+    assert_cells(save(), {
+      { "a = 1", outputs = { "a\n" }, ec = 1, id = "c0" },
+      { "# Title", id = "m0" },
+      { "n = 0", id = false },
+      { "b = 2", outputs = { "b2\n" }, ec = 5, id = "c1" },
+    })
+  end)
+
+  it("follows a cell pulled up by a delete above it", function()
+    vim.api.nvim_buf_set_lines(bufnr, 0, 3, false, {})
+    report(1, 6, "b3\n")
+    assert_cells(save(), {
+      { "# Title", id = "m0" },
+      { "b = 2", outputs = { "b3\n" }, ec = 6, id = "c1" },
+    })
+  end)
+
+  it("keeps outputs and ids on two swapped cells", function()
+    vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { "b = 2" })
+    vim.api.nvim_buf_set_lines(bufnr, 7, 8, false, { "a = 1" })
+    report(0, 7, "b4\n")
+    report(2, 8, "a4\n")
+    assert_cells(save(), {
+      { "b = 2", outputs = { "b4\n" }, ec = 7, id = "c1" },
+      { "# Title", id = "m0" },
+      { "a = 1", outputs = { "a4\n" }, ec = 8, id = "c0" },
+    })
+  end)
+
+  it("takes a report for a cell several positions past the stored list", function()
+    vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "", "# %%", "x1", "", "# %%", "x2", "", "# %%", "x3" })
+    report(5, 9, "x3\n")
+    assert_cells(save(), {
+      { "a = 1", outputs = { "a\n" }, ec = 1, id = "c0" },
+      { "# Title", id = "m0" },
+      { "b = 2", outputs = { "b\n" }, ec = 2, id = "c1" },
+      { "x1", id = false },
+      { "x2", id = false },
+      { "x3", outputs = { "x3\n" }, ec = 9, id = false },
+    })
+  end)
+
+  it("ignores a report for a cell that no longer exists", function()
+    local before = vim.deepcopy(vim.b[bufnr].ipynb_state)
+    ipynb.update_cell_outputs(bufnr, 3, 4, { { output_type = "stream", name = "stdout", text = "gone\n" } })
+    ipynb.update_cell_outputs(bufnr, 1, 4, { { output_type = "stream", name = "stdout", text = "md\n" } })
+    assert.are.same(before, vim.b[bufnr].ipynb_state)
+    assert.is_false(vim.bo[bufnr].modified)
+    assert.are.equal(original, save())
+  end)
+
+  it("keeps each output on its cell when reports come in reverse order", function()
+    vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "", "# %%", "p = 1", "", "# %%", "q = 2" })
+    report(4, 11, "q\n")
+    report(3, 10, "p\n")
+    assert_cells(save(), {
+      { "a = 1", outputs = { "a\n" }, ec = 1, id = "c0" },
+      { "# Title", id = "m0" },
+      { "b = 2", outputs = { "b\n" }, ec = 2, id = "c1" },
+      { "p = 1", outputs = { "p\n" }, ec = 10, id = false },
+      { "q = 2", outputs = { "q\n" }, ec = 11, id = false },
+    })
+  end)
+
+  it("brings back a cut cell's id and outputs when it is pasted after a report", function()
+    vim.api.nvim_buf_set_lines(bufnr, 0, 3, false, {})
+    report(1, 12, "b5\n")
+    vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "", "# %%", "a = 1" })
+    assert_cells(save(), {
+      { "# Title", id = "m0" },
+      { "b = 2", outputs = { "b5\n" }, ec = 12, id = "c1" },
+      { "a = 1", outputs = { "a\n" }, ec = 1, id = "c0" },
+    })
+  end)
+
+  it("saves an unchanged notebook byte for byte, also after a report that changes nothing", function()
+    assert.are.equal(original, save())
+    ipynb.update_cell_outputs(bufnr, 2, 2, { { output_type = "stream", name = "stdout", text = "b\n" } })
+    assert.is_false(vim.bo[bufnr].modified)
+    assert.are.equal(original, save())
+  end)
+
+  it("saves over a stored list that holds a non-table entry", function()
+    local state = vim.b[bufnr].ipynb_state
+    state.cells[2] = vim.NIL
+    vim.b[bufnr].ipynb_state = state
+    report(2, 13, "b6\n")
+    assert_cells(save(), {
+      { "a = 1", outputs = { "a\n" }, ec = 1, id = "c0" },
+      { "# Title", id = false },
+      { "b = 2", outputs = { "b6\n" }, ec = 13, id = "c1" },
+    })
+  end)
+end)
