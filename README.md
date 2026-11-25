@@ -190,7 +190,7 @@ A transparent colorscheme leaves `Normal` without a background. The page then us
 | `:IpynbPeekOpen` | `<leader>jo` | Start the Python preview server and open preview |
 | `:IpynbPeekClose` | `<leader>jc` | Stop the preview server and kernel cleanly |
 | `:IpynbPeekRunCell` | `<leader>jr` | Execute the code cell under the cursor |
-| `:IpynbPeekRunCellAndAdvance` | `<leader>jn` | Execute current cell and advance to next cell |
+| `:IpynbPeekRunCellAndAdvance` | `<leader>jn` | Execute current cell and advance to next cell; on a markdown or raw cell only advance |
 | `:IpynbPeekRunAll` | `<leader>jR` | Run all code cells top-to-bottom (skips `tags=["skip-run-all"]`) |
 | `:IpynbPeekRunAffected` | `<leader>ja` | Run current cell plus all transitive downstream dependents |
 | `:IpynbPeekRunSlice` | `<leader>js` | Run the minimal upstream dependency slice for the current cell |

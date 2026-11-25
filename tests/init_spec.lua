@@ -137,6 +137,81 @@ describe("M.jump_to_cell", function()
   end)
 end)
 
+describe("M.run_cell_and_advance", function()
+  local mixed = {
+    "# %% [markdown]",
+    "# Title",
+    "# %%",
+    "x = 1",
+    "# %% [raw]",
+    "raw text",
+    "# %% [markdown]",
+    "# End",
+  }
+  local orig_notify = vim.notify
+  local notifications
+
+  before_each(function()
+    M.close()
+    requests = {}
+    server_start_calls = 0
+    notifications = {}
+    vim.notify = function(msg)
+      table.insert(notifications, msg)
+    end
+  end)
+
+  after_each(function()
+    vim.notify = orig_notify
+    M.close()
+  end)
+
+  it("steps over markdown and raw cells without a session", function()
+    make_buffer(mixed, vim.fn.tempname() .. ".ipynb")
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    M.run_cell_and_advance()
+    assert.are.equal(4, vim.api.nvim_win_get_cursor(0)[1])
+
+    vim.api.nvim_win_set_cursor(0, { 6, 0 })
+    M.run_cell_and_advance()
+    assert.are.equal(8, vim.api.nvim_win_get_cursor(0)[1])
+
+    -- the last cell has nowhere to go
+    M.run_cell_and_advance()
+    assert.are.equal(8, vim.api.nvim_win_get_cursor(0)[1])
+
+    assert.are.same({}, notifications)
+    assert.are.same({}, requests)
+    assert.are.equal(0, server_start_calls)
+  end)
+
+  it("runs a code cell and moves to the next one", function()
+    make_buffer(mixed, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    requests = {}
+
+    vim.api.nvim_win_set_cursor(0, { 4, 0 })
+    M.run_cell_and_advance()
+    assert.are.equal(1, #requests)
+    assert.are.same({ "execute", 1, "x = 1" }, { requests[1].cmd, requests[1].fields.index, requests[1].fields.code })
+    assert.are.equal(6, vim.api.nvim_win_get_cursor(0)[1])
+  end)
+
+  it("keeps the warning for plain run cell on a markdown cell", function()
+    make_buffer(mixed, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    requests = {}
+
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    M.run_cell()
+    assert.are.equal(2, vim.api.nvim_win_get_cursor(0)[1])
+    assert.are.same({}, requests)
+    assert.is_truthy(notifications[#notifications]:find("not a code cell", 1, true))
+  end)
+end)
+
 describe("M.open / M.close regressions", function()
   before_each(function()
     M.close()
