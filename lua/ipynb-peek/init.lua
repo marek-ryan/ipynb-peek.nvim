@@ -25,6 +25,8 @@ M.config = {
   python = nil,
   debounce_ms = 60,
   cursor_debounce_ms = 50,
+  --- Scroll the preview to the cursor line, not only to its cell.
+  line_sync = true,
   sync_debounce_ms = 150,
   startup_timeout_ms = 10000,
   inline_status = true,
@@ -813,19 +815,34 @@ vim.api.nvim_create_autocmd({ "BufEnter", "BufWinEnter" }, {
 
 local function register_session_autocmds(bufnr)
   vim.api.nvim_clear_autocmds({ group = aug, buffer = bufnr })
-  local last_cursor_index = nil
+  local last_cursor = nil
 
   local function send_cursor_update()
-    client.debounce("cursor", M.config.cursor_debounce_ms, function()
+    client.throttle("cursor", M.config.cursor_debounce_ms, function()
       if not is_session_buf_live(bufnr) or vim.api.nvim_get_current_buf() ~= bufnr then
         return
       end
-      local index = cells.cell_index_at(cells.parse(bufnr), vim.api.nvim_win_get_cursor(0)[1])
-      if index == nil or index == last_cursor_index then
+      local row = vim.api.nvim_win_get_cursor(0)[1]
+      local index, line, lines = cells.line_in_cell(cells.parse(bufnr), row)
+      if index == nil then
         return
       end
-      last_cursor_index = index
-      client.request("cursor", { index = index })
+      local fields = { index = index }
+      if M.config.line_sync ~= false then
+        -- middle of the cursor row as a fraction of the window height
+        local ratio = (vim.fn.winline() - 0.5) / vim.fn.winheight(0)
+        fields.line, fields.lines = line, lines
+        fields.ratio = math.floor(ratio * 1000 + 0.5) / 1000
+      end
+      local position = table.concat({ index, line, lines, fields.ratio or "" }, ":")
+      if fields.ratio == nil then
+        position = tostring(index)
+      end
+      if position == last_cursor then
+        return
+      end
+      last_cursor = position
+      client.request("cursor", fields)
     end)
   end
 
@@ -836,7 +853,7 @@ local function register_session_autocmds(bufnr)
       sync_now(bufnr)
     end,
   })
-  vim.api.nvim_create_autocmd("CursorMoved", {
+  vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "WinScrolled" }, {
     group = aug,
     buffer = bufnr,
     callback = send_cursor_update,

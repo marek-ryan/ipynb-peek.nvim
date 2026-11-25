@@ -7,6 +7,7 @@ import argparse
 import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 import queue
 import re
@@ -222,6 +223,7 @@ class NotebookSession:
         self.notebook_path: str | None = None
         self.kernel_name: str = "python3"
         self.active_index: int | None = None
+        self.cursor: dict[str, Any] | None = None
 
         self.cells: list[dict[str, Any]] = []
         self.analysis: list[dict[str, Any]] = []
@@ -459,9 +461,20 @@ class NotebookSession:
     def cmd_cursor(self, msg: dict[str, Any]) -> dict[str, Any]:
         idx = _safe_int(msg.get("index"))
         if idx is not None:
+            payload: dict[str, Any] = {"index": idx}
+            line = _safe_int(msg.get("line"))
+            ratio = msg.get("ratio")
+            has_ratio = isinstance(ratio, (int, float)) and not isinstance(ratio, bool)
+            if line is not None and line >= 0 and has_ratio and math.isfinite(ratio):
+                # line 0 is the cell marker, `lines` the body length and `ratio`
+                # the cursor row as a fraction of the editor window height
+                payload["line"] = line
+                payload["lines"] = max(line, _safe_int(msg.get("lines")) or 0)
+                payload["ratio"] = round(min(1.0, max(0.0, float(ratio))), 4)
             with self.lock:
                 self.active_index = idx
-            self.broadcast_sse("cursor", json.dumps({"index": idx}))
+                self.cursor = payload
+            self.broadcast_sse("cursor", json.dumps(payload))
         return {"ok": True}
 
     def cmd_dag_query(self, msg: dict[str, Any]) -> dict[str, Any]:
@@ -1155,6 +1168,10 @@ def make_handler(session: NotebookSession):
             q = session.add_sse_client()
             try:
                 self._write_sse("full", session.render_notebook_html())
+                with session.lock:
+                    cursor = session.cursor
+                if cursor:
+                    self._write_sse("cursor", json.dumps(cursor))
                 while not session.shutdown_event.is_set():
                     try:
                         item = q.get(timeout=15.0)

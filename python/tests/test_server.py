@@ -163,6 +163,7 @@ class TestHTTPAndSecurity(unittest.TestCase):
             }
         )
         received: list[str] = []
+        self.session.cmd_cursor({"index": 0, "line": 1, "lines": 1, "ratio": 2})
 
         def reader():
             conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -189,6 +190,10 @@ class TestHTTPAndSecurity(unittest.TestCase):
         joined = "".join(received)
         self.assertIn("event: full", joined)
         self.assertIn("event: cursor", joined)
+        # the last cursor is replayed right after the first render
+        replay = 'data: {"index": 0, "line": 1, "lines": 1, "ratio": 1.0}'
+        self.assertLess(joined.index("event: full"), joined.index(replay))
+        self.assertIn('data: {"index": 0}', joined)
         self.assertIn("event: shutdown", joined)
 
     def test_export_sanitizes_content_disposition_and_cmd_export(self):

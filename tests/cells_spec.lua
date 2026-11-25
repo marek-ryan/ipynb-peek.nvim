@@ -153,3 +153,15 @@ describe("cells.source and display_source", function()
     assert.are.equal("raw text", cells.display_source(bufnr, parsed[2]))
   end)
 end)
+
+describe("cells.line_in_cell", function()
+  it("returns the cell index, the offset from the marker and the body length", function()
+    local parsed =
+      cells.parse_lines({ "# leading", "# %%", "a = 1", "b = 2", "", "# %% [markdown]", "# text" })
+
+    assert.is_nil(cells.line_in_cell(parsed, 1))
+    assert.are.same({ 0, 0, 3 }, { cells.line_in_cell(parsed, 2) })
+    assert.are.same({ 0, 2, 3 }, { cells.line_in_cell(parsed, 4) })
+    assert.are.same({ 1, 1, 1 }, { cells.line_in_cell(parsed, 7) })
+  end)
+end)

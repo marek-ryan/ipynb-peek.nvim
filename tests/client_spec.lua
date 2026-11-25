@@ -32,3 +32,25 @@ describe("client.debounce", function()
     assert.is_false(called)
   end)
 end)
+
+describe("client.throttle", function()
+  after_each(function()
+    client.cancel_debounced()
+  end)
+
+  it("runs the first call at once and collapses the rest into one trailing run", function()
+    local calls = {}
+    for _, name in ipairs({ "first", "dropped", "last" }) do
+      client.throttle("test-throttle", 10, function()
+        table.insert(calls, name)
+      end)
+    end
+    assert.are.same({ "first" }, calls)
+
+    assert.is_true(vim.wait(200, function()
+      return #calls == 2
+    end))
+    vim.wait(50)
+    assert.are.same({ "first", "last" }, calls)
+  end)
+end)

@@ -140,6 +140,16 @@ function M.cell_index_at(parsed, line)
   return nil
 end
 
+--- Position of buffer `line` inside its cell: 0-based cell index, offset from
+--- the `# %%` marker (0 is the marker itself) and the number of body lines.
+function M.line_in_cell(parsed, line)
+  local index, cell = M.cell_index_at(parsed, line)
+  if index == nil then
+    return nil
+  end
+  return index, line - cell.start_line, cell.end_line - cell.start_line
+end
+
 function M.cell_after(parsed, index)
   return parsed[index + 2]
 end

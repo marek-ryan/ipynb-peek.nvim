@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import sys
@@ -6,6 +7,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import render  # noqa: E402
+import server  # noqa: E402
 
 
 def anchors(fragment):
@@ -156,6 +158,38 @@ class MarkdownAnchorTests(unittest.TestCase):
     def test_markdown_outputs_are_not_anchored(self):
         out = {"output_type": "display_data", "data": {"text/markdown": "# T\n\ntext"}}
         self.assertNotIn("data-l=", render.render_output(out, own_index=0))
+
+
+class CursorCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.session = server.NotebookSession(emit_fn=lambda _obj: None)
+        self.queue = self.session.add_sse_client()
+
+    def tearDown(self):
+        self.session.close()
+
+    def last_cursor(self):
+        event, data = self.queue.get_nowait()
+        self.assertEqual(event, "cursor")
+        return json.loads(data)
+
+    def test_line_position_is_forwarded_and_kept_for_replay(self):
+        self.session.cmd_cursor({"index": 2, "line": 7, "lines": 40, "ratio": 0.4321})
+        expected = {"index": 2, "line": 7, "lines": 40, "ratio": 0.4321}
+        self.assertEqual(self.last_cursor(), expected)
+        self.assertEqual(self.session.cursor, expected)
+
+    def test_ratio_is_clamped_and_lines_cover_the_cursor_line(self):
+        self.session.cmd_cursor({"index": 0, "line": 9, "lines": 3, "ratio": 7})
+        self.assertEqual(self.last_cursor(), {"index": 0, "line": 9, "lines": 9, "ratio": 1.0})
+
+    def test_cell_only_cursor_keeps_the_old_payload(self):
+        self.session.cmd_cursor({"index": 1})
+        self.assertEqual(self.last_cursor(), {"index": 1})
+        self.session.cmd_cursor({"index": 1, "line": 3})
+        self.assertEqual(self.last_cursor(), {"index": 1})
+        self.session.cmd_cursor({"index": 1, "line": 3, "ratio": float("nan")})
+        self.assertEqual(self.last_cursor(), {"index": 1})
 
 
 if __name__ == "__main__":

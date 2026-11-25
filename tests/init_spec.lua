@@ -31,6 +31,9 @@ package.loaded["ipynb-peek.client"] = {
   debounce = function(_, _, callback)
     callback()
   end,
+  throttle = function(_, _, callback)
+    callback()
+  end,
   debounced_request = function() end,
   cancel_key = function(key)
     table.insert(cancelled_keys, key)
@@ -210,6 +213,44 @@ describe("M.open / M.close regressions", function()
     vim.api.nvim_exec_autocmds("BufWritePost", { buffer = bufnr })
     assert.are.equal(1, #requests)
     assert.are.equal("sync", requests[1].cmd)
+  end)
+
+  it("sends cell, line in cell, body length and window ratio on cursor moves", function()
+    local lines = { "# %%", "a = 1", "", "# %% [markdown]", "# title", "# text" }
+    local bufnr = make_buffer(lines, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    requests = {}
+
+    vim.api.nvim_win_set_cursor(0, { 6, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
+    assert.are.equal(1, #requests)
+    assert.are.equal("cursor", requests[1].cmd)
+    local fields = requests[1].fields
+    assert.are.same({ 1, 2, 2 }, { fields.index, fields.line, fields.lines })
+    assert.is_true(fields.ratio > 0 and fields.ratio < 1)
+
+    -- an unchanged position is not sent again
+    vim.api.nvim_exec_autocmds("CursorMovedI", { buffer = bufnr })
+    vim.api.nvim_exec_autocmds("WinScrolled", { buffer = bufnr })
+    assert.are.equal(1, #requests)
+  end)
+
+  it("sends only the cell index with line_sync = false", function()
+    local lines = { "# %%", "a = 1", "b = 2" }
+    local bufnr = make_buffer(lines, vim.fn.tempname() .. ".ipynb")
+    M.config.line_sync = false
+    M.open()
+    last_start_opts.on_ready()
+    requests = {}
+
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
+    M.config.line_sync = true
+    assert.are.equal(1, #requests)
+    assert.are.same({ index = 0 }, requests[1].fields)
   end)
 
   it("flushes sync_now before dag_query in run_affected, run_slice, deps, audit", function()

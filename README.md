@@ -41,7 +41,8 @@ All fields are optional; defaults shown below:
 require("ipynb-peek").setup({
   python = nil,              -- explicit Python binary path (defaults to python3 / python)
   debounce_ms = 60,
-  cursor_debounce_ms = 50,
+  cursor_debounce_ms = 50,   -- cursor and scroll position go out at most this often
+  line_sync = true,          -- false: the preview follows the cursor cell, not its line
   sync_debounce_ms = 150,
   startup_timeout_ms = 10000,
   inline_status = true,      -- sign-column icons (● ✓ ✗ ~) + virtual text ("[2] 0.4s  ⚠ stale (← #1: lr)")
@@ -163,6 +164,10 @@ require("render-markdown").setup({
   },
 })
 ```
+
+### Scroll sync
+
+The preview follows the cursor line, not only its cell. The line (code) or block (markdown) under the cursor sits at the same height in the page as the cursor in the Neovim window, and it follows `<C-e>`/`<C-y>` and `zz`/`zt`/`zb` too. Markdown lines inside a paragraph map to the paragraph's first line.
 
 ## Commands & Motions
 
