@@ -362,15 +362,52 @@ def sanitize_html(
     return "".join(parser.out) + _closing_tags(parser.open_tags)
 
 
-def highlight_code(code: str, language: str = "python") -> str:
-    """Highlight code with pygments if installed, else escaped <pre><code>."""
+def _anchor_lines(body: str, first: int) -> str:
+    """Wrap each rendered line in an inline span carrying its source line number.
+
+    Line breaks stay outside the spans, so layout and copied text are unchanged.
+    """
+    if not body:
+        return body
+    return "\n".join(
+        f'<span class="ln" data-l="{first + k}">{line}</span>'
+        for k, line in enumerate(body.split("\n"))
+    )
+
+
+def _anchor(base: int | None, start: int, end: int | None = None) -> str:
+    """Scroll-sync attributes for a block covering 0-based source lines [start, end)."""
+    if base is None:
+        return ""
+    first = base + start + 1
+    last = base + (start + 1 if end is None else end)
+    return f' data-l="{first}"' + (f' data-e="{last}"' if last > first else "")
+
+
+def _anchor_tag(frag: str, attrs: str) -> str:
+    """Add scroll-sync attributes to the first element of a fragment."""
+    return re.sub(r"^(\s*<[a-zA-Z][a-zA-Z0-9]*)", lambda m: m.group(1) + attrs, frag, count=1)
+
+
+def highlight_code(code: str, language: str = "python", first_line: int | None = None) -> str:
+    """Highlight code with pygments if installed, else escaped <pre><code>.
+
+    With `first_line` every rendered line is anchored to its source line.
+    """
     if not HAS_PYGMENTS:
-        return f'<pre class="codehilite"><code>{html.escape(code)}</code></pre>'
+        body = html.escape(code)
+        if first_line is not None:
+            body = _anchor_lines(body, first_line)
+        return f'<pre class="codehilite"><code>{body}</code></pre>'
     try:
         lexer = _pyg_get_lexer(language) if language else _PygTextLexer()
     except Exception:
         lexer = _PygTextLexer()
     highlighted = _pyg_highlight(code, lexer, _PygHtmlFormatter(nowrap=True)).rstrip("\n")
+    if first_line is not None:
+        # pygments drops leading blank lines, so the first rendered line sits lower
+        skipped = len(code) - len(code.lstrip("\n"))
+        highlighted = _anchor_lines(highlighted, first_line + skipped)
     return f'<pre class="codehilite"><code>{highlighted}</code></pre>'
 
 
@@ -621,19 +658,22 @@ def _split_table_row(line: str) -> list[str]:
     return [cell.strip() for cell in stripped.split("|")]
 
 
-def _consume_fence(lines: list[str], i: int, match: re.Match[str]) -> tuple[str, int]:
+def _consume_fence(
+    lines: list[str], i: int, match: re.Match[str], base: int | None = None
+) -> tuple[str, int]:
     fence_char = match.group(1)[0]
     fence_len = len(match.group(1))
     lang = match.group(2)
     close_re = re.compile(rf"^\s*{re.escape(fence_char)}{{{fence_len},}}\s*$")
     code_lines: list[str] = []
+    first = None if base is None else base + i + 2
     i += 1
     while i < len(lines) and not close_re.match(lines[i]):
         code_lines.append(lines[i])
         i += 1
     if i < len(lines):
         i += 1
-    return highlight_code("\n".join(code_lines), lang or "text"), i
+    return highlight_code("\n".join(code_lines), lang or "text", first), i
 
 
 def _consume_math_block(lines: list[str], i: int) -> tuple[str, int]:
@@ -654,9 +694,10 @@ def _consume_math_block(lines: list[str], i: int) -> tuple[str, int]:
 
 
 def _consume_table(
-    lines: list[str], i: int, token: str, *, export: bool
+    lines: list[str], i: int, token: str, *, export: bool, base: int | None = None
 ) -> tuple[str, int]:
     headers = _split_table_row(lines[i])
+    start = i
     i += 2
     rows: list[list[str]] = []
     while i < len(lines) and "|" in lines[i] and lines[i].strip():
@@ -664,26 +705,37 @@ def _consume_table(
         i += 1
     th = "".join(f"<th>{_render_inline(h, token, export=export)}</th>" for h in headers)
     body = "".join(
-        "<tr>"
+        f"<tr{_anchor(base, start + 2 + k)}>"
         + "".join(f"<td>{_render_inline(c, token, export=export)}</td>" for c in r)
         + "</tr>"
-        for r in rows
+        for k, r in enumerate(rows)
     )
     html_tbl = (
-        f'<div class="table-scroll"><table><thead><tr>{th}</tr></thead>'
+        f'<div class="table-scroll"><table><thead><tr{_anchor(base, start)}>{th}</tr></thead>'
         f"<tbody>{body}</tbody></table></div>"
     )
     return html_tbl, i
 
 
 def _consume_list(
-    lines: list[str], i: int, pat: re.Pattern[str], tag: str, token: str, *, export: bool
+    lines: list[str],
+    i: int,
+    pat: re.Pattern[str],
+    tag: str,
+    token: str,
+    *,
+    export: bool,
+    base: int | None = None,
 ) -> tuple[str, int]:
     items: list[str] = []
+    start = i
     while i < len(lines) and pat.match(lines[i]):
         items.append(pat.sub("", lines[i]))
         i += 1
-    li_html = "".join(f"<li>{_render_inline(it, token, export=export)}</li>" for it in items)
+    li_html = "".join(
+        f"<li{_anchor(base, start + k)}>{_render_inline(it, token, export=export)}</li>"
+        for k, it in enumerate(items)
+    )
     return f"<{tag}>{li_html}</{tag}>", i
 
 
@@ -706,8 +758,13 @@ def _starts_block(lines: list[str], i: int) -> bool:
     return "|" in line and i + 1 < len(lines) and bool(_TABLE_SEP_RE.match(lines[i + 1]))
 
 
-def render_markdown(text: str, token: str = "", *, export: bool = False) -> str:
-    """Clean pure-Python Markdown renderer (headings, fences, lists, tables, math)."""
+def render_markdown(
+    text: str, token: str = "", *, export: bool = False, line_base: int | None = None
+) -> str:
+    """Clean pure-Python Markdown renderer (headings, fences, lists, tables, math).
+
+    With `line_base` (source line offset of `text`) blocks carry scroll-sync anchors.
+    """
     lines = text.replace("\r\n", "\n").split("\n")
     n = len(lines)
     i = 0
@@ -722,56 +779,70 @@ def render_markdown(text: str, token: str = "", *, export: bool = False) -> str:
             continue
         fence_m = _FENCE_RE.match(line)
         if fence_m:
-            frag, i = _consume_fence(lines, i, fence_m)
+            frag, i = _consume_fence(lines, i, fence_m, line_base)
             out.append(frag)
             continue
         if stripped.startswith("$$"):
+            start = i
             frag, i = _consume_math_block(lines, i)
-            out.append(frag)
+            out.append(_anchor_tag(frag, _anchor(line_base, start, i)))
             continue
         html_start = _html_block_start(line)
         if html_start:
             # Raw HTML goes through the same allowlist sanitizer as HTML outputs.
+            start, open_before = i, list(carry)
             block, i = _consume_html_block(lines, i, html_start[1])
-            out.append(sanitize_html(block, None if export else token, carry=carry))
+            frag = sanitize_html(block, None if export else token, carry=carry)
+            # a block that opens or closes a container has no box of its own
+            if carry == open_before:
+                frag = _anchor_tag(frag, _anchor(line_base, start, i))
+            out.append(frag)
             continue
         head_m = _HEADING_RE.match(line)
         if head_m:
             lvl = len(head_m.group(1))
-            out.append(f"<h{lvl}>{_render_inline(head_m.group(2), token, export=export)}</h{lvl}>")
+            inner = _render_inline(head_m.group(2), token, export=export)
+            out.append(f"<h{lvl}{_anchor(line_base, i)}>{inner}</h{lvl}>")
             i += 1
             continue
         if _HR_RE.match(line):
-            out.append("<hr>")
+            out.append(f"<hr{_anchor(line_base, i)}>")
             i += 1
             continue
         if re.match(r"^\s*>", line):
             bq: list[str] = []
+            inner_base = None if line_base is None else line_base + i
             while i < n and re.match(r"^\s*>", lines[i]):
                 bq.append(re.sub(r"^\s*>\s?", "", lines[i]))
                 i += 1
-            inner = render_markdown("\n".join(bq), token, export=export)
+            inner = render_markdown("\n".join(bq), token, export=export, line_base=inner_base)
             out.append(f"<blockquote>{inner}</blockquote>")
             continue
         if "|" in line and i + 1 < n and _TABLE_SEP_RE.match(lines[i + 1]):
-            frag, i = _consume_table(lines, i, token, export=export)
+            frag, i = _consume_table(lines, i, token, export=export, base=line_base)
             out.append(frag)
             continue
         if _UL_RE.match(line):
-            frag, i = _consume_list(lines, i, _UL_RE, "ul", token, export=export)
+            frag, i = _consume_list(
+                lines, i, _UL_RE, "ul", token, export=export, base=line_base
+            )
             out.append(frag)
             continue
         if _OL_RE.match(line):
-            frag, i = _consume_list(lines, i, _OL_RE, "ol", token, export=export)
+            frag, i = _consume_list(
+                lines, i, _OL_RE, "ol", token, export=export, base=line_base
+            )
             out.append(frag)
             continue
 
         para = [line]
+        start = i
         i += 1
         while i < n and not _starts_block(lines, i):
             para.append(lines[i])
             i += 1
-        out.append(f"<p>{_render_inline(chr(10).join(para), token, export=export)}</p>")
+        inner = _render_inline(chr(10).join(para), token, export=export)
+        out.append(f"<p{_anchor(line_base, start, i)}>{inner}</p>")
 
     if carry:
         out.append(_closing_tags(carry))
@@ -942,11 +1013,14 @@ def render_cell_html(
         classes.append("stale")
     cls_str = " ".join(classes)
 
+    # line anchors serve the live preview's scroll sync; exports stay as they were
+    line_base = None if export else 0
     if cell_type == "markdown":
-        body = render_markdown(source, token=token, export=export)
+        body = render_markdown(source, token=token, export=export, line_base=line_base)
         return f'<section id="cell-{idx}" class="{cls_str}" data-index="{idx}">{body}</section>'
     if cell_type == "raw":
-        body = f'<pre class="raw">{html.escape(source)}</pre>'
+        raw = html.escape(source)
+        body = f'<pre class="raw">{raw if export else _anchor_lines(raw, 1)}</pre>'
         return f'<section id="cell-{idx}" class="{cls_str}" data-index="{idx}">{body}</section>'
 
     outputs = cell.get("outputs") if isinstance(cell.get("outputs"), list) else []
@@ -961,7 +1035,8 @@ def render_cell_html(
     parts: list[str] = []
     if not report:
         parts.append(_render_code_header(idx, cell, stale_info, export=export))
-        parts.append(f'<div class="cell-input">{highlight_code(source, "python")}</div>')
+        code_html = highlight_code(source, "python", None if export else 1)
+        parts.append(f'<div class="cell-input">{code_html}</div>')
     if rendered_outputs:
         parts.append(f'<div class="cell-outputs">{"".join(rendered_outputs)}</div>')
 

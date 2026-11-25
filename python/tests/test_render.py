@@ -259,7 +259,7 @@ class TestRenderHelpers(unittest.TestCase):
                     section.count(f"</{tag}>"),
                     f"cell {idx} leaves <{tag}> open",
                 )
-        self.assertIn('<section id="cell-3" class="cell cell-markdown" data-index="3"><p>visible</p>', doc)
+        self.assertIn('<section id="cell-3" class="cell cell-markdown" data-index="3"><p data-l="1">visible</p>', doc)
 
     def test_markdown_container_html_wraps_markdown_blocks(self):
         out = render.render_markdown(
