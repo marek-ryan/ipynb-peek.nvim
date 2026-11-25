@@ -46,6 +46,7 @@ require("ipynb-peek").setup({
   sync_debounce_ms = 150,
   startup_timeout_ms = 10000,
   start_on_run = false,      -- a run with no session starts one without the preview (see below)
+  new_cell_on_advance = false, -- run and advance on the last cell appends an empty code cell (see below)
   inline_status = true,      -- sign-column icons (● ✓ ✗ ~) + virtual text ("[2] 0.4s  ⚠ stale (← #1: lr)")
   theme = "auto",            -- "nvim": page and code colors from the colorscheme (see below)
   theme_colors = {},         -- theme = "nvim" colors, e.g. { bg = "#1e2127" } for a transparent Normal
@@ -96,7 +97,7 @@ require("ipynb-peek").setup({
 
 With `start_on_run = true`, the first run command (run cell, run and advance, run all, run affected, run slice) on a notebook without a session starts one the same way and runs once the server is up. Runs issued while a session starts wait for it and go out in order. A failed or timed-out start drops them with the error.
 
-`:IpynbPeekRunCellAndAdvance` on a markdown or raw cell only moves to the next cell, with or without a session, so one key steps through the notebook.
+`:IpynbPeekRunCellAndAdvance` on a markdown or raw cell only moves to the next cell, with or without a session, so one key steps through the notebook. With `new_cell_on_advance = true`, the same command on the last cell appends an empty code cell and moves into it. An empty last cell does not get another one.
 
 ### Preview window
 

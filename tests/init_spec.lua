@@ -231,6 +231,123 @@ describe("M.run_cell_and_advance", function()
     assert.are.equal(6, vim.api.nvim_win_get_cursor(current)[1])
     assert.are.equal(1, vim.api.nvim_win_get_cursor(other)[1])
   end)
+
+  describe("with new_cell_on_advance", function()
+    local cells = require("ipynb-peek.cells")
+
+    local function buffer_lines(bufnr)
+      return vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+    end
+
+    before_each(function()
+      M.config.new_cell_on_advance = true
+    end)
+
+    after_each(function()
+      M.config.new_cell_on_advance = false
+    end)
+
+    it("appends a code cell after the last one and moves into it", function()
+      local bufnr = make_buffer({ "# %%", "x = 1", "# %%", "y = 2" }, vim.fn.tempname() .. ".ipynb")
+      M.open()
+      last_start_opts.on_ready()
+      requests = {}
+
+      vim.api.nvim_win_set_cursor(0, { 4, 0 })
+      M.run_cell_and_advance()
+      assert.are.same({ "# %%", "x = 1", "# %%", "y = 2", "", "# %%", "" }, buffer_lines(bufnr))
+      assert.are.equal(7, vim.api.nvim_win_get_cursor(0)[1])
+      assert.are.equal(1, #requests)
+      assert.are.same({ "execute", 1, "y = 2" }, { requests[1].cmd, requests[1].fields.index, requests[1].fields.code })
+      local parsed = cells.parse(bufnr)
+      assert.are.equal(3, #parsed)
+      assert.are.equal("code", parsed[3].cell_type)
+      assert.are.equal("y = 2", cells.source(bufnr, parsed[2]))
+
+      -- the empty cell it landed on does not grow another one
+      M.run_cell_and_advance()
+      assert.are.equal(7, #buffer_lines(bufnr))
+      assert.are.equal(7, vim.api.nvim_win_get_cursor(0)[1])
+    end)
+
+    it("keeps the last cell's source when the buffer ends in a blank line", function()
+      local bufnr = make_buffer({ "# %%", "y = 2", "" }, vim.fn.tempname() .. ".ipynb")
+      M.open()
+      last_start_opts.on_ready()
+      local before = cells.source(bufnr, cells.parse(bufnr)[1])
+
+      vim.api.nvim_win_set_cursor(0, { 2, 0 })
+      M.run_cell_and_advance()
+      assert.are.same({ "# %%", "y = 2", "", "", "# %%", "" }, buffer_lines(bufnr))
+      assert.are.equal(6, vim.api.nvim_win_get_cursor(0)[1])
+      assert.are.equal(before, cells.source(bufnr, cells.parse(bufnr)[1]))
+    end)
+
+    it("appends after a last markdown cell without a session", function()
+      local bufnr = make_buffer(mixed, vim.fn.tempname() .. ".ipynb")
+      vim.api.nvim_win_set_cursor(0, { 8, 0 })
+      M.run_cell_and_advance()
+      assert.are.equal(11, #buffer_lines(bufnr))
+      assert.are.same({ "# End", "", "# %%", "" }, vim.api.nvim_buf_get_lines(bufnr, 7, -1, false))
+      assert.are.equal(11, vim.api.nvim_win_get_cursor(0)[1])
+      assert.are.same({}, notifications)
+      assert.are.same({}, requests)
+      assert.are.equal(0, server_start_calls)
+    end)
+
+    it("still moves to an existing next cell without adding one", function()
+      local bufnr = make_buffer(mixed, vim.fn.tempname() .. ".ipynb")
+      vim.api.nvim_win_set_cursor(0, { 2, 0 })
+      M.run_cell_and_advance()
+      assert.are.equal(4, vim.api.nvim_win_get_cursor(0)[1])
+      assert.are.same(mixed, buffer_lines(bufnr))
+    end)
+
+    it("adds nothing when the run is refused", function()
+      local bufnr = make_buffer({ "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
+      vim.api.nvim_win_set_cursor(0, { 2, 0 })
+      M.run_cell_and_advance()
+      assert.are.same({ "# %%", "x = 1" }, buffer_lines(bufnr))
+      assert.are.equal(2, vim.api.nvim_win_get_cursor(0)[1])
+      assert.is_truthy(notifications[#notifications]:find("no notebook session is running", 1, true))
+    end)
+
+    it("leaves a buffer that is not modifiable alone", function()
+      local bufnr = make_buffer({ "# %% [markdown]", "# End" }, vim.fn.tempname() .. ".ipynb")
+      vim.bo[bufnr].modifiable = false
+      vim.api.nvim_win_set_cursor(0, { 2, 0 })
+      M.run_cell_and_advance()
+      assert.are.same({ "# %% [markdown]", "# End" }, buffer_lines(bufnr))
+      assert.are.equal(2, vim.api.nvim_win_get_cursor(0)[1])
+      assert.are.same({}, notifications)
+    end)
+
+    it("moves only the current window when the notebook shows in a split", function()
+      local bufnr = make_buffer({ "# %% [markdown]", "# End" }, vim.fn.tempname() .. ".ipynb")
+      vim.cmd("split")
+      local other = vim.api.nvim_get_current_win()
+      vim.cmd("wincmd j")
+      local current = vim.api.nvim_get_current_win()
+      vim.api.nvim_win_set_cursor(other, { 1, 0 })
+      vim.api.nvim_win_set_cursor(current, { 2, 0 })
+
+      M.run_cell_and_advance()
+      assert.are.equal(5, #buffer_lines(bufnr))
+      assert.are.equal(5, vim.api.nvim_win_get_cursor(current)[1])
+      assert.are.equal(1, vim.api.nvim_win_get_cursor(other)[1])
+    end)
+
+    it("takes the new cell back with one undo", function()
+      local original = { "# %% [markdown]", "# End" }
+      local bufnr = make_buffer(original, vim.fn.tempname() .. ".ipynb")
+      vim.bo[bufnr].undolevels = 1000
+      vim.api.nvim_win_set_cursor(0, { 2, 0 })
+      M.run_cell_and_advance()
+      assert.are.equal(5, #buffer_lines(bufnr))
+      vim.cmd("silent undo")
+      assert.are.same(original, buffer_lines(bufnr))
+    end)
+  end)
 end)
 
 describe("M.open / M.close regressions", function()
