@@ -168,7 +168,8 @@
   const queue = () => { timer ||= setTimeout(probe, Math.max(0, sentAt + GAP - performance.now())); };
 
   // Input on the page, or a scroll well clear of any re-render or reflow (a
-  // scrollbar drag sends no input event): only these move the editor.
+  // scrollbar drag sends no input event): only these move the editor. Find in
+  // page and other scrolls the page did not make count as the reader's too.
   const user = () => follow && cur && (performance.now() < input || performance.now() - shifted > 150);
   const touch = () => { input = performance.now() + 800; };
 
@@ -196,13 +197,15 @@
   }, { passive: true });
 
   // A click on a code line or markdown block puts the cursor there, at the height
-  // it was clicked. Links, buttons, outputs, selections and double clicks keep theirs.
+  // it was clicked, and the next scroll probes from that height. Links, buttons,
+  // outputs and selections keep the cursor; a double click moves it once.
   nb.addEventListener("click", e => {
     if (!follow || e.button || e.detail > 1 || !getSelection().isCollapsed) return;
     if (e.target.closest("a,button,input,select,textarea,summary,label,.cell-outputs")) return;
     const hit = at(e.clientY), top = head();
     if (!hit || !hit.c.contains(e.target)) return;
+    rho = Math.min(1, Math.max(0, (e.clientY - top) / (innerHeight - top)));
     sent = "";
-    post(ask("click", hit, Math.min(1, Math.max(0, (e.clientY - top) / (innerHeight - top))))).catch(() => {});
+    post(ask("click", hit, rho)).catch(() => {});
   });
 })();
