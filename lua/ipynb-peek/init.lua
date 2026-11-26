@@ -106,7 +106,9 @@ M.config = {
     --- IpynbPeekOutputBlock over the block, so a background set on that group
     --- shows as a solid band.
     fill = false,
-    --- Blank rows between a cell's last line and its block.
+    --- Blank rows between a cell's last line and its block, each the block's
+    --- full width in IpynbPeekOutputGap, so a background set on that group
+    --- shows as a solid row.
     gap = 0,
   },
 }
@@ -834,6 +836,8 @@ local function apply_cell_status(bufnr, status_info, parsed)
     sign_text = icon.sign_text,
     sign_hl_group = icon.hl_group,
     virt_text = virt ~= "" and { { virt, is_stale_hl and "DiagnosticWarn" or "Comment" } } or nil,
+    -- the label takes the line's background, so a tinted line stays tinted under it
+    hl_mode = "combine",
   })
 end
 
