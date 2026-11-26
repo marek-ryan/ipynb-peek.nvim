@@ -5,7 +5,7 @@ Zero-bloat, single-plugin Neovim `.ipynb` runner, live SSR preview, and static P
 - **Zero Node.js / npm / bundlers** — pure Lua + Python 3 stdlib backend.
 - **Zero Neovim runtime dependencies** — native pure-Lua `.ipynb` ↔ `# %%` `BufReadCmd`/`BufWriteCmd` (no `jupytext.vim` or `jupytext` CLI).
 - **Zero extra Python packages** — uses Python 3 stdlib + the `jupyter_client`/`ipykernel` you already have (optional `pygments` & `latex2mathml` with clean built-in fallbacks).
-- **Featherweight frontend (< 2 KB vanilla JS)** — Server-Sent Events (`EventSource`) + server-side rendered HTML + CSS `prefers-color-scheme` and `@media print`.
+- **Featherweight frontend (about 16 KB vanilla JS)** — Server-Sent Events (`EventSource`) + server-side rendered HTML + CSS `prefers-color-scheme` and `@media print`.
 - **Static AST stale-cell & DAG engine** — highlights stale cells live as you type, clears staleness automatically on undo, runs minimal upstream/downstream slices, and audits notebooks for out-of-order execution.
 
 ## Installation
@@ -30,7 +30,7 @@ No build step, no external plugin dependencies, no `node_modules`.
   └──────────────────────────┘                            └──────────────┬───────────────┘
                                                                          │ SSE + SSR HTML
                                                                          ▼
-                                                                Any browser (<2 KB JS)
+                                                                Any browser (~16 KB JS)
 ```
 
 ## Configuration
