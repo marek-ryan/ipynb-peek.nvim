@@ -68,6 +68,7 @@ require("ipynb-peek").setup({
     header = false,          -- function(width, info) for a row above each block (see below)
     fill = false,            -- pad rows to the window width under IpynbPeekOutputBlock (see below)
     gap = 0,                 -- blank rows between a cell's last line and its block, in IpynbPeekOutputGap
+    edge = false,            -- { text, hl_group } or function(info) closing every row on the right (see below)
   },
   keymaps = {
     open = "<leader>jo",
@@ -259,6 +260,20 @@ to see saved ones, and the buffer text and the saved file never change.
 
   ```lua
   vim.api.nvim_set_hl(0, "IpynbPeekOutputBlock", { bg = "#161b22" })
+  ```
+- `edge` ends every row of a block in a `{ text, hl_group }` chunk, in the
+  window's last text column: gap, header, text, `... N more lines` and image
+  rows alike. The rows are padded up to it, also without `fill`, and wrap,
+  header and images get its width less. It keeps its own group, not the block
+  band; without one it is in `IpynbPeekOutputGutter`. As a function it gets
+  `{ bufnr, cell, row }`, `row` the 1-based line the block hangs under, and
+  returns a chunk or nil for no edge on that cell.
+  `require("ipynb-peek.output").restyle(bufnr)` asks it again for every block
+  without parsing the buffer: a new highlight is applied in place, with no
+  re-wrap and no image sent, and a new or removed edge redraws the block.
+
+  ```lua
+  edge = { "│", "IpynbPeekOutputGutter" },
   ```
 - Highlight groups are default links a colorscheme can override:
   `IpynbPeekOutput`, `IpynbPeekOutputGutter`, `IpynbPeekOutputStderr`,

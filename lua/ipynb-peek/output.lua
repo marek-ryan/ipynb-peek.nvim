@@ -64,6 +64,7 @@ local opts = {
   header = false,
   fill = false,
   gap = 0,
+  edge = false,
 }
 local gutter, gutter_width = "│ ", 2
 local gap_rows = 0
@@ -445,20 +446,25 @@ local function band(hl)
   return opts.fill and { hl, HL.block } or hl
 end
 
---- With fill, ends {line} in the {n} cells it leaves of the block's width.
-local function pad(line, n)
-  if opts.fill and n > 0 then
-    line[#line + 1] = { string.rep(" ", n), { HL.text, HL.block } }
+--- Ends {line} in the {n} cells it leaves of the block's width: blank before
+--- an {edge}, under the block group with fill, then the edge chunk. Every row
+--- of a block ends here.
+local function finish(line, n, edge)
+  if n > 0 and (opts.fill or edge) then
+    line[#line + 1] = { string.rep(" ", n), opts.fill and { HL.text, HL.block } or nil }
+  end
+  if edge then
+    line[#line + 1] = { edge[1], edge[2] }
   end
   return line
 end
 
-local function chunks(row, width)
+local function chunks(row, width, edge)
   local line = { { gutter, band(HL.gutter) } }
   if row[1] ~= "" then
     line[2] = { row[1], band(row[2]) }
   end
-  return pad(line, width - strwidth(row[1]))
+  return finish(line, width - strwidth(row[1]), edge)
 end
 
 --- virt_lines for {parts} wrapped to {width}. Past {max_lines} rows the block
@@ -469,8 +475,9 @@ end
 --- part wraps only the rows it could show, so output far over the cap stays
 --- cheap. {image_rows}, if given, returns the virt_lines of an image part, or
 --- nil to show its placeholder line; those rows are shown whole and are not
---- counted against {max_lines}.
-function M.virt_lines(parts, width, max_lines, hint, follow, image_rows)
+--- counted against {max_lines}. An {edge} chunk ends every text row, after
+--- {width}.
+function M.virt_lines(parts, width, max_lines, hint, follow, image_rows, edge)
   local wrapped, pictures, from_end, sizes, total, end_total = {}, {}, {}, {}, 0, 0
   for i, part in ipairs(parts) do
     from_end[i] = follow == true or part.kind == "error"
@@ -534,7 +541,7 @@ function M.virt_lines(parts, width, max_lines, hint, follow, image_rows)
         first = #rows - take[i] + 1
       end
       for r = first, first + take[i] - 1 do
-        virt[#virt + 1] = chunks(rows[r], width)
+        virt[#virt + 1] = chunks(rows[r], width, edge)
       end
       shown = shown + take[i]
       if not from_end[i] then
@@ -549,13 +556,18 @@ function M.virt_lines(parts, width, max_lines, hint, follow, image_rows)
     end
     local where = gap == 1 and #virt > 0 and "earlier" or "more"
     local text = string.format("... %d %s %s: %s", hidden, where, hidden == 1 and "line" or "lines", hint)
-    table.insert(virt, gap, pad({ { gutter, band(HL.gutter) }, { text, band(HL.more) } }, width - strwidth(text)))
+    -- cut to the block, or the edge is pushed past the window
+    if edge and strwidth(text) > width then
+      text = M.wrap(text, width, 1)[1]
+    end
+    local row = { { gutter, band(HL.gutter) }, { text, band(HL.more) } }
+    table.insert(virt, gap, finish(row, width - strwidth(text), edge))
   end
   return virt
 end
 
 --- The row opts.header gives a block {width} cells wide, or nil.
-local function header_row(width, info)
+local function header_row(width, info, edge)
   local row = opts.header(width, info)
   if type(row) == "string" then
     row = { { row } }
@@ -570,7 +582,32 @@ local function header_row(width, info)
       used = used + strwidth(chunk[1])
     end
   end
-  return #line > 0 and pad(line, width - used) or nil
+  return #line > 0 and finish(line, width - used, edge) or nil
+end
+
+--- The edge opts.edge gives the cell at 1-based {cell}, its block anchored on
+--- 1-based {row}, as a fresh { text, hl } chunk, or nil.
+local function edge_at(bufnr, cell, row)
+  local edge = opts.edge
+  if type(edge) == "function" then
+    edge = edge({ bufnr = bufnr, cell = cell, row = row })
+  end
+  if type(edge) == "table" and type(edge[1]) == "string" and edge[1] ~= "" then
+    return { edge[1], edge[2] or HL.gutter }
+  end
+  return nil
+end
+
+local function edge_text(edge)
+  return edge and edge[1]
+end
+
+--- Gives the edge chunk ending every row of {entry} the highlight of {edge}.
+local function recolor(entry, edge)
+  for _, line in ipairs(entry.virt or {}) do
+    line[#line] = { line[#line][1], edge[2] }
+  end
+  entry.edge = edge
 end
 
 local function line_cap()
@@ -594,7 +631,7 @@ end
 
 --- image_rows for virt_lines: the placeholder grid of each image {bufnr} can
 --- show at {width}, with the image keys collected in {keys}.
-local function image_rows(bufnr, width, keys)
+local function image_rows(bufnr, width, keys, edge)
   return function(part)
     local img = image.grid(bufnr, part.image, width, image_cap())
     if not img then
@@ -604,7 +641,7 @@ local function image_rows(bufnr, width, keys)
     local rows = {}
     for r, text in ipairs(img.lines) do
       -- the placeholder cells keep their own group: its color is the image id
-      rows[r] = pad({ { gutter, band(HL.gutter) }, { text, img.hl } }, width - img.cols)
+      rows[r] = finish({ { gutter, band(HL.gutter) }, { text, img.hl } }, width - img.cols, edge)
     end
     return rows
   end
@@ -700,37 +737,55 @@ local function draw(bufnr)
     if entry and cell.cell_type == "code" and #entry.parts > 0 then
       local follow = running and runtime.is_busy(i - 1)
       local moved = header and entry.index ~= i
-      if entry.width ~= width or entry.follow ~= follow or moved or not image.known(entry.keys) then
+      local row, col = anchor(lines, cell)
+      local edge = edge_at(bufnr, i, row + 1)
+      if
+        entry.width ~= width
+        or entry.follow ~= follow
+        or moved
+        or edge_text(edge) ~= edge_text(entry.edge)
+        or not image.known(entry.keys)
+      then
+        -- the edge takes the last cells of every row
+        local inner = edge and math.max(1, width - strwidth(edge[1])) or width
         entry.keys = {}
-        local rows = inline and image_rows(bufnr, width, entry.keys) or nil
-        entry.virt = M.virt_lines(entry.parts, width, line_cap(), open_hint, follow, rows)
+        local rows = inline and image_rows(bufnr, inner, entry.keys, edge) or nil
+        entry.virt = M.virt_lines(entry.parts, inner, line_cap(), open_hint, follow, rows, edge)
         local top = entry.virt
           and header
-          and header_row(width + gutter_width, { cell = i, execution_count = entry.execution_count, running = follow })
+          and header_row(
+            inner + gutter_width,
+            { cell = i, execution_count = entry.execution_count, running = follow },
+            edge
+          )
         if top then
           table.insert(entry.virt, 1, top)
         end
         -- the block's full width, so a background on the gap group is a solid row
         for _ = 1, entry.virt and gap_rows or 0 do
-          table.insert(entry.virt, 1, { { string.rep(" ", width + gutter_width), HL.gap } })
+          table.insert(entry.virt, 1, finish({ { string.rep(" ", inner + gutter_width), HL.gap } }, 0, edge))
         end
         entry.width = width
         entry.follow = follow
         entry.index = i
+        entry.edge = edge
+        entry.dirty = true
+      elseif edge and not vim.deep_equal(edge[2], entry.edge[2]) then
+        recolor(entry, edge)
         entry.dirty = true
       end
       for _, key in ipairs(entry.keys) do
         used[key] = true
       end
-      shown[#shown + 1] = { entry, cell }
+      shown[#shown + 1] = { entry = entry, cell = i, row = row, col = col }
     end
   end
+  state.shown = shown
   -- images reach the terminal before the cells that show them
   image.acquire(bufnr, used)
   local live = {}
   for _, item in ipairs(shown) do
-    local entry, cell = item[1], item[2]
-    local row, col = anchor(lines, cell)
+    local entry, row, col = item.entry, item.row, item.col
     local at = vim.api.nvim_buf_get_extmark_by_id(bufnr, ns, entry.id, {})
     if entry.dirty or at[1] ~= row or at[2] ~= col then
       vim.api.nvim_buf_set_extmark(bufnr, ns, row, col, {
@@ -868,6 +923,7 @@ local function disable(bufnr)
   state.enabled = false
   state.cells = nil
   state.detached = nil
+  state.shown = nil
   image.release(bufnr)
   if vim.api.nvim_buf_is_valid(bufnr) then
     vim.api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
@@ -921,6 +977,38 @@ end
 --- block shows the end of its output.
 function M.running_changed(bufnr)
   draw(bufnr)
+end
+
+--- Asks opts.edge again for each block the last draw of {bufnr} placed, at
+--- the row its mark is on now, without parsing the buffer. A block whose edge
+--- only changed highlight takes it in place; one whose edge text came, went
+--- or changed is drawn again after the usual delay.
+function M.restyle(bufnr)
+  local state = buffers[bufnr]
+  if not (state and state.cells and state.shown) or type(opts.edge) ~= "function" then
+    return
+  end
+  local stale = false
+  for _, item in ipairs(state.shown) do
+    local entry = item.entry
+    local at = vim.api.nvim_buf_get_extmark_by_id(bufnr, ns, entry.id, {})
+    if at[1] and entry.virt then
+      local edge = edge_at(bufnr, item.cell, at[1] + 1)
+      if edge_text(edge) ~= edge_text(entry.edge) then
+        stale = true
+      elseif edge and not vim.deep_equal(edge[2], entry.edge[2]) then
+        recolor(entry, edge)
+        vim.api.nvim_buf_set_extmark(bufnr, ns, at[1], at[2], {
+          id = entry.id,
+          virt_lines = entry.virt,
+          right_gravity = false,
+        })
+      end
+    end
+  end
+  if stale then
+    schedule(bufnr)
+  end
 end
 
 --- Called after a save with the cells of the fresh notebook state, one per

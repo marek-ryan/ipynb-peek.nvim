@@ -879,3 +879,264 @@ describe("inline images in notebook buffers", function()
     assert.are.equal(10, #blocks(bufnr)[4])
   end)
 end)
+
+describe("output block edge", function()
+  local image = require("ipynb-peek.image")
+  local real_backend, real_grid, real_wrap = image.backend, image.grid, output.wrap
+  local calls, grids, wraps
+
+  local function u32(n)
+    return string.char(math.floor(n / 16777216) % 256, math.floor(n / 65536) % 256, math.floor(n / 256) % 256, n % 256)
+  end
+  -- 2000x100: wide enough that the block width sets its columns
+  local WIDE = vim.base64.encode("\137PNG\r\n\26\n\0\0\0\13IHDR" .. u32(2000) .. u32(100) .. "\8\2\0\0\0\0")
+
+  local function png(data)
+    return { output_type = "display_data", metadata = {}, data = { ["image/png"] = data, ["text/plain"] = "<Figure>" } }
+  end
+
+  local function text_width()
+    return vim.api.nvim_win_get_width(0) - vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].textoff
+  end
+
+  local function marks(bufnr)
+    return vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, { details = true })
+  end
+
+  before_each(function()
+    calls, grids, wraps = {}, 0, 0
+    local stub = {
+      cell_size = function()
+        return 10, 20
+      end,
+      transmit = function(id, _, cols, rows)
+        calls[#calls + 1] = { "transmit", id, cols, rows }
+      end,
+      delete = function(id)
+        calls[#calls + 1] = { "delete", id }
+      end,
+    }
+    image.backend = function()
+      return stub
+    end
+    image.grid = function(...)
+      grids = grids + 1
+      return real_grid(...)
+    end
+    output.wrap = function(...)
+      wraps = wraps + 1
+      return real_wrap(...)
+    end
+  end)
+
+  after_each(function()
+    image.backend, image.grid, output.wrap = real_backend, real_grid, real_wrap
+    output.setup({ enable = false, images = "placeholder", header = false, fill = false, gap = 0, edge = false })
+    vim.cmd("silent! %bwipeout!")
+  end)
+
+  it("leaves every row as it was while off", function()
+    output.setup({
+      enable = true,
+      fill = true,
+      gap = 1,
+      header = function()
+        return "out"
+      end,
+    }, "x")
+    local bufnr = open_notebook({ code_cell("c0", { "x" }, { stream("a\n") }) })
+    local before = marks(bufnr)[1][4].virt_lines
+    output.setup({ edge = { "┃", "Edge" } })
+    assert.are_not.same(before, marks(bufnr)[1][4].virt_lines)
+    output.setup({ edge = false })
+    assert.are.same(before, marks(bufnr)[1][4].virt_lines)
+  end)
+
+  it("ends gap, header, text, more and image rows in the edge, in the last column", function()
+    local widths = {}
+    output.setup({
+      enable = true,
+      max_lines = 3,
+      images = "inline",
+      image_lines = 4,
+      fill = true,
+      gap = 1,
+      header = function(width)
+        widths[#widths + 1] = width
+        return "out"
+      end,
+      edge = { "┃", "Edge" },
+    }, "x")
+    local bufnr = open_notebook({ code_cell("c0", { "x" }, { stream("a\nb\nc\nd\n"), png(WIDE) }) })
+    local width = text_width()
+    local virt = marks(bufnr)[1][4].virt_lines
+    -- gap, header, two text rows, the more row, two image rows
+    assert.are.equal(7, #virt)
+    assert.are.same({ width - 1 }, widths)
+    assert.are.same({ "transmit", calls[1][2], width - 3, 2 }, calls[1])
+    for r, line in ipairs(virt) do
+      assert.are.same({ "┃", "Edge" }, line[#line], "row " .. r)
+      local used = 0
+      for _, chunk in ipairs(line) do
+        -- an image placeholder cell is one character and two diacritics
+        local image_cells = type(chunk[2]) == "string" and chunk[2]:match("^IpynbPeekImage")
+        used = used + (image_cells and vim.fn.strchars(chunk[1]) / 3 or vim.api.nvim_strwidth(chunk[1]))
+      end
+      assert.are.equal(width, used, "row " .. r)
+    end
+    assert.are.same({ { string.rep(" ", width - 1), "IpynbPeekOutputGap" }, { "┃", "Edge" } }, virt[1])
+    assert.is_truthy(row_text(virt[2]):match("^out +┃$"))
+    assert.is_truthy(row_text(virt[3]):match("^│ a +┃$"))
+    assert.is_truthy(row_text(virt[4]):match("^│ b +┃$"))
+    assert.is_truthy(row_text(virt[5]):match("^│ %.%.%. 2 more lines: x +┃$"))
+    assert.are.equal("IpynbPeekImage" .. calls[1][2], virt[6][2][2])
+  end)
+
+  it("pads rows up to the edge without fill", function()
+    output.setup({ enable = true, edge = { "┃", "Edge" } }, "x")
+    local bufnr = open_notebook({ code_cell("c0", { "x" }, { stream("ab\n") }) })
+    local width = text_width()
+    assert.are.same({
+      { "│ ", "IpynbPeekOutputGutter" },
+      { "ab", "IpynbPeekOutput" },
+      { string.rep(" ", width - 5) },
+      { "┃", "Edge" },
+    }, marks(bufnr)[1][4].virt_lines[1])
+  end)
+
+  it("asks a function for each cell's edge", function()
+    local seen = {}
+    output.setup({
+      enable = true,
+      edge = function(info)
+        seen[#seen + 1] = { info.bufnr, info.cell, info.row }
+        if info.cell ~= 2 then
+          return { "|", "Edge" .. info.cell }
+        end
+      end,
+    }, "x")
+    local bufnr = open_notebook({
+      code_cell("c1", { "a\n", "\n", "b" }, { stream("1\n") }),
+      code_cell("c2", { "c" }, { stream("2\n") }),
+      code_cell("c3", { "d" }, { stream("3\n") }),
+    })
+    assert.are.same({ { bufnr, 1, 4 }, { bufnr, 2, 7 }, { bufnr, 3, 10 } }, seen)
+    local all = marks(bufnr)
+    assert.are.same({ "|", "Edge1" }, all[1][4].virt_lines[1][4])
+    assert.are.same({ { "│ ", "IpynbPeekOutputGutter" }, { "2", "IpynbPeekOutput" } }, all[2][4].virt_lines[1])
+    assert.are.same({ "|", "Edge3" }, all[3][4].virt_lines[1][4])
+  end)
+
+  it("restyles a new highlight in place, without re-wrapping or images", function()
+    local hl, mark = "Edge", "┃"
+    output.setup({
+      enable = true,
+      images = "inline",
+      image_lines = 4,
+      edge = function()
+        return { mark, hl }
+      end,
+    }, "x")
+    local bufnr = open_notebook({ code_cell("c0", { "x" }, { stream(string.rep("word ", 30) .. "\n"), png(WIDE) }) })
+    local before = marks(bufnr)[1][4].virt_lines
+    local sent = #calls
+    wraps, grids = 0, 0
+
+    hl = "EdgeActive"
+    output.restyle(bufnr)
+    local after = marks(bufnr)[1][4].virt_lines
+    assert.are.equal(#before, #after)
+    for r, line in ipairs(after) do
+      assert.are.same({ "┃", "EdgeActive" }, line[#line])
+      assert.are.same(vim.list_slice(before[r], 1, #line - 1), vim.list_slice(line, 1, #line - 1))
+    end
+    assert.are.same({ 0, 0, sent }, { wraps, grids, #calls })
+
+    -- a draw that finds only a new highlight takes the same path
+    hl = "Edge"
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
+    assert.is_true(vim.wait(1000, function()
+      local line = marks(bufnr)[1][4].virt_lines[1]
+      return line[#line][2] == "Edge"
+    end))
+    assert.are.same({ 0, 0, sent }, { wraps, grids, #calls })
+
+    -- new edge text is a new width: the block is drawn again
+    mark = "||"
+    output.restyle(bufnr)
+    assert.is_true(vim.wait(1000, function()
+      local line = marks(bufnr)[1][4].virt_lines[1]
+      return line[#line][1] == "||"
+    end))
+    assert.is_true(wraps > 0)
+    assert.is_true(grids > 0)
+  end)
+
+  it("drops the edge of a cell that no longer has one, from restyle or a draw", function()
+    local on = true
+    output.setup({
+      enable = true,
+      edge = function()
+        return on and { "┃", "Edge" } or nil
+      end,
+    }, "x")
+    local bufnr = open_notebook({ code_cell("c0", { "x" }, { stream("a\n") }) })
+    local plain = { { "│ ", "IpynbPeekOutputGutter" }, { "a", "IpynbPeekOutput" } }
+    local function first_row()
+      return marks(bufnr)[1][4].virt_lines[1]
+    end
+    assert.are.same({ "┃", "Edge" }, first_row()[4])
+
+    on = false
+    output.restyle(bufnr)
+    assert.is_true(vim.wait(1000, function()
+      return vim.deep_equal(plain, first_row())
+    end))
+
+    on = true
+    output.restyle(bufnr)
+    assert.is_true(vim.wait(1000, function()
+      return #first_row() == 4
+    end))
+    assert.are.same({ "┃", "Edge" }, first_row()[4])
+
+    on = false
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
+    assert.is_true(vim.wait(1000, function()
+      return vim.deep_equal(plain, first_row())
+    end))
+  end)
+
+  it("restyles nothing for a block whose mark is gone", function()
+    local hl = "Edge"
+    output.setup({
+      enable = true,
+      edge = function()
+        return { "┃", hl }
+      end,
+    }, "x")
+    local bufnr = open_notebook({ code_cell("c0", { "x" }, { stream("a\n") }) })
+    vim.api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
+    hl = "EdgeActive"
+    assert.has_no.errors(function()
+      output.restyle(bufnr)
+    end)
+    assert.are.same({}, marks(bufnr))
+  end)
+
+  it("cuts the more row to a narrow block, so the edge stays in the last column", function()
+    local lines = {}
+    for i = 1, 4 do
+      lines[i] = { tostring(i), "IpynbPeekOutput" }
+    end
+    local parts = { { lines = lines } }
+    local virt = output.virt_lines(parts, 19, 3, "<leader>io", false, nil, { "│", "Edge" })
+    for r, line in ipairs(virt) do
+      assert.are.same({ "│", "Edge" }, line[#line], "row " .. r)
+      assert.are.equal(22, vim.api.nvim_strwidth(row_text(line)), "row " .. r)
+    end
+    assert.are.equal("│ ... 2 more lines:  │", row_text(virt[3]))
+    -- without an edge the row keeps its whole text, as before
+    assert.are.equal("│ ... 2 more lines: <leader>io", row_text(output.virt_lines(parts, 19, 3, "<leader>io")[3]))
+  end)
+end)

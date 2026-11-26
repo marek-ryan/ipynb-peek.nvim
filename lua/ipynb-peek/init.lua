@@ -110,6 +110,11 @@ M.config = {
     --- full width in IpynbPeekOutputGap, so a background set on that group
     --- shows as a solid row.
     gap = 0,
+    --- false, a { text, hl_group } chunk, or function(info) giving one or nil:
+    --- the chunk ends every row of a block in the window's last text column.
+    --- {info} has bufnr, cell (1-based) and row, the 1-based line the block
+    --- hangs under. require("ipynb-peek.output").restyle(bufnr) asks again.
+    edge = false,
   },
 }
 
