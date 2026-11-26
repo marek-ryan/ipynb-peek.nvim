@@ -40,6 +40,7 @@ local HL = {
   more = "IpynbPeekOutputMore",
   header = "IpynbPeekOutputHeader",
   block = "IpynbPeekOutputBlock",
+  gap = "IpynbPeekOutputGap",
 }
 
 local HL_LINKS = {
@@ -587,6 +588,7 @@ local function set_highlights()
     vim.api.nvim_set_hl(0, name, { link = link, default = true })
   end
   vim.api.nvim_set_hl(0, HL.block, { default = true })
+  vim.api.nvim_set_hl(0, HL.gap, { default = true })
   image.set_highlights()
 end
 
@@ -708,8 +710,9 @@ local function draw(bufnr)
         if top then
           table.insert(entry.virt, 1, top)
         end
+        -- the block's full width, so a background on the gap group is a solid row
         for _ = 1, entry.virt and gap_rows or 0 do
-          table.insert(entry.virt, 1, { { "", HL.text } })
+          table.insert(entry.virt, 1, { { string.rep(" ", width + gutter_width), HL.gap } })
         end
         entry.width = width
         entry.follow = follow

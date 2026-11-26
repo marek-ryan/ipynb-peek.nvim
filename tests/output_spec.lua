@@ -296,7 +296,7 @@ describe("output block style", function()
     vim.cmd("silent! %bwipeout!")
   end)
 
-  it("leaves blank rows above the block, outside the band", function()
+  it("leaves blank rows above the block, full width in their own group", function()
     output.setup({
       enable = true,
       gap = 1,
@@ -306,11 +306,14 @@ describe("output block style", function()
       end,
     }, "x")
     local bufnr = open_notebook({ code_cell("c0", { "x" }, { stream("a\n") }) })
+    local text_width = vim.api.nvim_win_get_width(0) - vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].textoff
     local rows = blocks(bufnr)[1]
     assert.are.equal(3, #rows)
-    assert.are.equal("", rows[1])
+    assert.are.equal(string.rep(" ", text_width), rows[1])
     assert.is_truthy(rows[2]:match("^out +$"))
     assert.is_truthy(rows[3]:match("^│ a +$"))
+    local marks = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, { details = true })
+    assert.are.same({ { string.rep(" ", text_width), "IpynbPeekOutputGap" } }, marks[1][4].virt_lines[1])
 
     output.setup({ gap = 0 })
     assert.are.equal(2, #blocks(bufnr)[1])
