@@ -230,7 +230,8 @@ try:
     nv.command("IpynbPeekOpen")
     url = None
     for _ in range(150):
-        url = nv.exec_lua('return require("ipynb-peek.server").url')
+        url = nv.exec_lua('local s = require("ipynb-peek.session").get(vim.api.nvim_get_current_buf())'
+                          ' return s and s.server and s.server.url')
         if url:
             break
         time.sleep(0.1)
@@ -494,13 +495,13 @@ try:
                 vim.api.nvim_buf_set_extmark(0, ns, i - 1, 0, { virt_lines = { { { "", "Normal" } } }, virt_lines_above = true })
               end
             end
-            local c = require("ipynb-peek.client")
-            local request = c.request
-            c.request = function(cmd, f, cb)
+            local Client = require("ipynb-peek.client").Client
+            local request = Client.request
+            Client.request = function(self, cmd, f, cb)
               if cmd == "cursor" then
                 table.insert(_G.sent_cursor, { f.from or "", f.index, f.line })
               end
-              return request(cmd, f, cb)
+              return request(self, cmd, f, cb)
             end""")
         nv.exec_lua("_G.sent_cursor = {}")
 

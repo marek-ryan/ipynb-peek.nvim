@@ -34,14 +34,20 @@ describe("server.command", function()
 end)
 
 describe("server.start with a fixed port", function()
+  local srv
+
+  before_each(function()
+    srv = server.new()
+  end)
+
   after_each(function()
-    server.stop()
+    srv:stop()
   end)
 
   it("listens on the configured port", function()
     local port = free_port()
     local ready = false
-    assert.is_true(server.start({
+    assert.is_true(srv:start({
       server_script = script,
       port = port,
       on_ready = function()
@@ -51,8 +57,8 @@ describe("server.start with a fixed port", function()
     assert.is_true(vim.wait(10000, function()
       return ready
     end))
-    assert.are.equal(port, server.port)
-    assert.are.equal("http://127.0.0.1:" .. port .. "/?token=" .. server.token, server.url)
+    assert.are.equal(port, srv.port)
+    assert.are.equal("http://127.0.0.1:" .. port .. "/?token=" .. srv.token, srv.url)
   end)
 
   it("reopens on the same port right after a stop", function()
@@ -65,17 +71,17 @@ describe("server.start with a fixed port", function()
         ready = ready + 1
       end,
     }
-    assert.is_true(server.start(opts))
+    assert.is_true(srv:start(opts))
     assert.is_true(vim.wait(10000, function()
       return ready == 1
     end))
-    server.stop()
-    assert.is_true(server.start(opts))
+    srv:stop()
+    assert.is_true(srv:start(opts))
     assert.is_true(vim.wait(10000, function()
-      return ready == 2 or server.error ~= nil
+      return ready == 2 or srv.error ~= nil
     end))
-    assert.is_nil(server.error)
-    assert.are.equal(port, server.port)
+    assert.is_nil(srv.error)
+    assert.are.equal(port, srv.port)
   end)
 
   it("reports a taken port as the startup error", function()
@@ -84,7 +90,7 @@ describe("server.start with a fixed port", function()
     holder:listen(1, function() end)
     local port = holder:getsockname().port
     local exited = false
-    assert.is_true(server.start({
+    assert.is_true(srv:start({
       server_script = script,
       port = port,
       on_exit = function()
@@ -96,21 +102,22 @@ describe("server.start with a fixed port", function()
     end)
     holder:close()
     assert.is_true(ok)
-    assert.is_truthy(server.error:find("port " .. port .. " is already in use", 1, true))
+    assert.is_truthy(srv.error:find("port " .. port .. " is already in use", 1, true))
   end)
 
   it("refuses an invalid port without spawning", function()
-    assert.is_false(server.start({ server_script = script, port = 70000 }))
-    assert.is_truthy(server.error:find("invalid port", 1, true))
+    assert.is_false(srv:start({ server_script = script, port = 70000 }))
+    assert.is_truthy(srv.error:find("invalid port", 1, true))
   end)
 end)
 
 describe("server.start with a Python that cannot run", function()
   it("returns false with the reason instead of throwing", function()
+    local srv = server.new()
     local python = vim.fn.tempname()
-    assert.is_false(server.start({ server_script = script, python = python }))
-    assert.is_truthy(server.error:find("failed to start Python preview server", 1, true))
-    assert.is_truthy(server.error:find(python, 1, true))
-    assert.is_false(server.ready)
+    assert.is_false(srv:start({ server_script = script, python = python }))
+    assert.is_truthy(srv.error:find("failed to start Python preview server", 1, true))
+    assert.is_truthy(srv.error:find(python, 1, true))
+    assert.is_false(srv.ready)
   end)
 end)

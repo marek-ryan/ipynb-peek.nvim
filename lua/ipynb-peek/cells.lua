@@ -1,9 +1,15 @@
 local M = {}
 
-local cached_bufnr = nil
-local cached_changedtick = nil
-local cached_cells = nil
-local cached_lines = nil
+--- bufnr -> { changedtick, cells, lines }: one parse per buffer, so notebooks
+--- that stream outputs side by side do not evict each other.
+local cache = {}
+
+vim.api.nvim_create_autocmd({ "BufUnload", "BufWipeout" }, {
+  group = vim.api.nvim_create_augroup("IpynbPeekCells", { clear = true }),
+  callback = function(args)
+    cache[args.buf] = nil
+  end,
+})
 
 --- Scans one quoted token starting at `start_idx` in `list`.
 --- Returns (token_or_nil, next_index).
@@ -103,27 +109,24 @@ end
 
 function M.snapshot(bufnr)
   local changedtick = vim.api.nvim_buf_get_changedtick(bufnr)
-  if bufnr == cached_bufnr and changedtick == cached_changedtick then
-    return cached_cells, cached_lines
+  local entry = cache[bufnr]
+  if entry and entry.changedtick == changedtick then
+    return entry.cells, entry.lines
   end
 
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local parsed = M.parse_lines(lines)
-  cached_bufnr = bufnr
-  cached_changedtick = changedtick
-  cached_cells = parsed
-  cached_lines = lines
+  cache[bufnr] = { changedtick = changedtick, cells = parsed, lines = lines }
   return parsed, lines
 end
 
+--- Drops the cached parse of `bufnr`, or of every buffer when nil.
 function M.invalidate(bufnr)
-  if bufnr ~= nil and bufnr ~= cached_bufnr then
-    return
+  if bufnr == nil then
+    cache = {}
+  else
+    cache[bufnr] = nil
   end
-  cached_bufnr = nil
-  cached_changedtick = nil
-  cached_cells = nil
-  cached_lines = nil
 end
 
 function M.parse(bufnr)

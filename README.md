@@ -131,6 +131,18 @@ ssh -L 8899:127.0.0.1:8899 host
 
 `:IpynbPeekOpen` notifies `http://127.0.0.1:8899/?token=...`; open it in the local browser. With `copy_url = true` the URL also lands in the local clipboard over OSC 52, if the terminal allows it. Use the same port on both ends: the server only accepts `127.0.0.1:PORT` and `localhost:PORT` as the `Host`, and every request still needs the token. A taken port fails the open with a clear error instead of falling back to a random one.
 
+### Several notebooks
+
+Every notebook gets its own session: its own server process and kernel, so several notebooks run at the same time and each keeps its own variables. Each one costs a Python server and a kernel in memory, and with `browser = "app"` a browser process.
+
+Commands act on the notebook in the current buffer. `:IpynbPeekClose` stops that notebook's session only. From a buffer that is not a notebook it stops the only session; while several run, it warns and points to `:IpynbPeekCloseAll`. `:IpynbPeekCloseAll` stops them all, as quitting Neovim does; deleting a notebook's buffer stops its session. With `start_on_run = true`, a run in a notebook without a session starts that notebook's own.
+
+With a fixed `port`, the first session gets `port` and each further one the next free slot (`port + 1`, `port + 2`, ...). A closed notebook frees its slot, and the next session to start reuses it. Over SSH, forward one port per notebook: `ssh -L 8899:127.0.0.1:8899 -L 8900:127.0.0.1:8900 host`.
+
+With `browser = "app"` every notebook gets its own preview window. The first uses the profile under `stdpath("state")/ipynb-peek/browser`, the next ones `browser-2`, `browser-3` and so on beside it, all with the same window class. `:IpynbPeekClose` closes only that notebook's window.
+
+While more than one notebook runs, messages from a session (execute errors, server output, a server that exits) start with the notebook's file name. `:checkhealth ipynb-peek` lists the running sessions.
+
 ### Markdown cells in the buffer
 
 With `markdown.enable`, the `# ` lines of `# %% [markdown]` cells are parsed as
@@ -291,7 +303,7 @@ The preview follows the cursor line, not only its cell. The line (code) or block
 
 `python/sync.js` adds eased scrolling, interpolation inside paragraphs and between anchors, a highlight on the cursor line, and a one-second hands-off after you scroll the page yourself. Delete it and the page falls back to the plain jump.
 
-With `line_sync = "both"` (the default) the sync also runs the other way. Scroll the page and the line at the cursor's height in the Neovim window becomes the cursor line, at the same height. Click a code line or markdown block and the cursor jumps there, at the height you clicked as far as `scrolloff` allows. Clicks on links, buttons and outputs and text selections are left alone, and a double click moves the cursor once, on its first click (see below). Any scroll the page did not make itself counts as yours, so a find-in-page jump moves the cursor too. The cursor only follows in normal mode. `:IpynbPeekSync off|forward|both` switches the mode for the session.
+With `line_sync = "both"` (the default) the sync also runs the other way. Scroll the page and the line at the cursor's height in the Neovim window becomes the cursor line, at the same height. Click a code line or markdown block and the cursor jumps there, at the height you clicked as far as `scrolloff` allows. Clicks on links, buttons and outputs and text selections are left alone, and a double click moves the cursor once, on its first click (see below). Any scroll the page did not make itself counts as yours, so a find-in-page jump moves the cursor too. The cursor only follows in normal mode. `:IpynbPeekSync off|forward|both` switches the mode for every open preview.
 
 ### Double click to edit
 
@@ -331,7 +343,8 @@ Neovim gets a cell's outputs while it runs, not only when it finishes: prints, d
 | --- | --- | --- |
 | `:IpynbPeekOpen` | `<leader>jo` | Open the preview, starting the session if needed |
 | `:IpynbPeekStart` | `<leader>jS` | Start the session (server and kernel) without the preview |
-| `:IpynbPeekClose` | `<leader>jc` | Stop the server and kernel cleanly and close the preview |
+| `:IpynbPeekClose` | `<leader>jc` | Stop the notebook's server and kernel cleanly and close its preview |
+| `:IpynbPeekCloseAll` | — | Stop every notebook's session and close their previews |
 | `:IpynbPeekRunCell` | `<leader>jr` | Execute the code cell under the cursor |
 | `:IpynbPeekRunCellAndAdvance` | `<leader>jn` | Execute current cell and advance to next cell; on a markdown or raw cell only advance |
 | `:IpynbPeekRunAll` | `<leader>jR` | Run all code cells top-to-bottom (skips `tags=["skip-run-all"]`) |
@@ -371,7 +384,7 @@ require("lualine").setup({
 })
 ```
 
-Displays `● python3 (busy: 2.1s)`, `○ python3 (idle)`, `○ python3 (idle, 2 stale)`, or `◌ python3 (not started)`.
+Displays `● python3 (busy: 2.1s)`, `○ python3 (idle)`, `○ python3 (idle, 2 stale)`, or `◌ python3 (not started)`. A notebook's window shows that notebook's kernel; other windows show the notebook used last.
 
 ## Honest Limitations of Static AST Analysis
 

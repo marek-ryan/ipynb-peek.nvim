@@ -142,6 +142,39 @@ local function check_markdown(cfg)
   end
 end
 
+local function describe_session(sess)
+  local name = vim.api.nvim_buf_is_valid(sess.bufnr)
+      and vim.fn.fnamemodify(vim.api.nvim_buf_get_name(sess.bufnr), ":t")
+    or ("buffer " .. sess.bufnr)
+  local kernel = sess.runtime.kernel
+  local parts = { sess.state }
+  if sess.server and sess.server.port then
+    table.insert(parts, "port " .. sess.server.port)
+  end
+  if kernel.running then
+    local busy = sess.runtime:busy() ~= nil
+    table.insert(parts, "kernel " .. (kernel.name or "?") .. (busy and " busy" or " idle"))
+  else
+    table.insert(parts, "kernel not started")
+  end
+  return name .. ": " .. table.concat(parts, ", ")
+end
+
+--- Information only: one line per live notebook session.
+local function check_sessions(cfg)
+  local list = require("ipynb-peek.session").list()
+  if #list == 0 then
+    health.info("no notebook session running")
+    return
+  end
+  for _, sess in ipairs(list) do
+    health.info(describe_session(sess))
+  end
+  if type(cfg.port) == "number" and cfg.port ~= 0 then
+    health.info(("port = %d: more notebooks take %d, %d, ..."):format(cfg.port, cfg.port + 1, cfg.port + 2))
+  end
+end
+
 function M.check()
   health.start("ipynb-peek")
   local cfg = get_config()
@@ -151,6 +184,7 @@ function M.check()
   end
   check_browser(cfg)
   check_markdown(cfg)
+  check_sessions(cfg)
 end
 
 return M

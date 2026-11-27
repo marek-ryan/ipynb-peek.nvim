@@ -193,6 +193,67 @@ describe("browser app window", function()
     assert.are.equal(2, #spawned)
   end)
 
+  it("gives every notebook slot its own window on its own profile dir", function()
+    local other = "http://127.0.0.1:8900/?token=tok2"
+    local base = vim.fn.stdpath("state") .. "/ipynb-peek/browser"
+    assert.are.equal(base, browser.profile_dir())
+    assert.are.equal(base, browser.profile_dir(1))
+    assert.are.equal(base .. "-3", browser.profile_dir(3))
+
+    browser.open(url, "app", nil, 1)
+    browser.open(other, "app", nil, 2)
+    assert.are.equal(2, #spawned)
+    assert.are.equal("--user-data-dir=" .. base, spawned[1][2])
+    assert.are.equal("--user-data-dir=" .. base .. "-2", spawned[2][2])
+    assert.are.same({ spawned[1][3], spawned[1][4] }, { spawned[2][3], spawned[2][4] })
+    assert.are.equal("--app=" .. other, spawned[2][#spawned[2]])
+    assert.is_true(browser.app_running(1))
+    assert.is_true(browser.app_running(2))
+
+    browser.open(other, "app", nil, 2)
+    assert.are.equal(2, #spawned)
+    assert.is_truthy(notified[#notified].msg:find("already open", 1, true))
+
+    browser.close(1)
+    assert.are.same({ 1 }, stopped)
+    assert.is_false(browser.app_running(1))
+    assert.is_true(browser.app_running(2))
+    assert.are.equal(0, #errors())
+
+    browser.open(url, "app", nil, 1)
+    assert.are.equal(3, #spawned)
+    browser.close()
+    assert.are.same({ 1, 2, 3 }, vim.fn.sort(stopped))
+  end)
+
+  it("checks the handoff to another Neovim and the fallback per slot", function()
+    in_use = true
+    browser.open(url, "app", nil, 1)
+    exit_job(1, 0)
+    browser.open(url, "app", nil, 2)
+    assert.are.equal(2, #spawned)
+    browser.open(url, "app", nil, 1)
+    assert.are.equal(2, #spawned)
+    assert.is_truthy(notified[#notified].msg:find("another Neovim's browser", 1, true))
+
+    vim.fn.executable = function()
+      return 0
+    end
+    local opened = {}
+    vim.ui.open = function(u)
+      table.insert(opened, u)
+    end
+    browser.close()
+    browser.open(url, "app", nil, 1)
+    browser.open(url, "app", nil, 2)
+    browser.open(url, "app", nil, 1)
+    assert.are.same({ url, url }, opened)
+    browser.close(1)
+    browser.open(url, "app", nil, 1)
+    browser.open(url, "app", nil, 2)
+    assert.are.same({ url, url, url }, opened)
+  end)
+
   it("reports a browser that exits with an error, with the URL", function()
     browser.open(url, "app")
     job_opts[1].on_stderr(1, { "[1:2:ERROR:ozone_platform_x11.cc(250)] Missing X server or $DISPLAY", "" })
