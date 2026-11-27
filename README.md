@@ -13,7 +13,7 @@ Zero-bloat, single-plugin Neovim `.ipynb` runner, live SSR preview, and static P
 ### lazy.nvim
 
 ```lua
-{ "AmaneKai/ipynb-peek.nvim", opts = {} }
+{ "marek-ryan/ipynb-peek.nvim", opts = {} }
 ```
 
 No build step, no external plugin dependencies, no `node_modules`.
