@@ -1,5 +1,7 @@
 # ipynb-peek.nvim
 
+> Fork of [AmaneKai/ipynb-peek.nvim](https://github.com/AmaneKai/ipynb-peek.nvim). It adds outputs in the buffer, markdown cells, two-way scroll sync with the preview and a kernel per notebook.
+
 Zero-bloat, single-plugin Neovim `.ipynb` runner, live SSR preview, and static Python AST dataflow/stale-cell engine — engineered to run smoothly on 15-year-old hardware (2 GB RAM, dual-core CPU, no WebGL, any terminal).
 
 - **Zero Node.js / npm / bundlers** — pure Lua + Python 3 stdlib backend.
@@ -7,6 +9,22 @@ Zero-bloat, single-plugin Neovim `.ipynb` runner, live SSR preview, and static P
 - **Zero extra Python packages** — uses Python 3 stdlib + the `jupyter_client`/`ipykernel` you already have (optional `pygments` & `latex2mathml` with clean built-in fallbacks).
 - **Featherweight frontend (about 16 KB vanilla JS)** — Server-Sent Events (`EventSource`) + server-side rendered HTML + CSS `prefers-color-scheme` and `@media print`.
 - **Static AST stale-cell & DAG engine** — highlights stale cells live as you type, clears staleness automatically on undo, runs minimal upstream/downstream slices, and audits notebooks for out-of-order execution.
+
+## Screenshots
+
+Markdown and code cells in the buffer, with the output under its cell:
+
+![A notebook in Neovim with a rendered markdown cell and two code cells, one with its output](https://raw.githubusercontent.com/marek-ryan/ipynb-peek.nvim/assets/screenshots/notebook-cells.png)
+
+Table output and a plot drawn inline (through snacks.nvim):
+
+![Table output and an inline plot under their cells](https://raw.githubusercontent.com/marek-ryan/ipynb-peek.nvim/assets/screenshots/notebook-plot.png)
+
+How the browser preview looks next to Neovim, scrolled in sync:
+
+![Neovim on the left and the browser preview on the right, both at the same cell](https://raw.githubusercontent.com/marek-ryan/ipynb-peek.nvim/assets/screenshots/preview-side-by-side.png)
+
+The screenshots are from my own setup. The cell frames and colors come from my Neovim config on top of the plugin's options.
 
 ## Installation
 
