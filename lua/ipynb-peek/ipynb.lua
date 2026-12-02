@@ -253,13 +253,13 @@ function M.to_lines(nb)
   return lines, state
 end
 
-local function find_exact_unused(prev_cells, used_prev, cell_type, source)
-  for j, prev in ipairs(prev_cells) do
+local function find_exact_unused(prev_cells, used_prev, cell_type, source, first, last)
+  for j = first, last do
+    local prev = prev_cells[j]
     if not used_prev[j] and prev.cell_type == cell_type and prev.source == source then
-      return j, prev
+      return j
     end
   end
-  return nil, nil
 end
 
 --- Share of the longer text kept as a common prefix and suffix, from 0 to 1.
@@ -300,6 +300,19 @@ end
 local function reconcile_cells(parsed, sources, prev_cells, positional)
   local matched, used_prev, anchor = {}, {}, {}
 
+  --- Range of stored entries between the exact matches around buffer cell i.
+  local function between_anchors(i)
+    local lo, hi = i - 1, i + 1
+    while lo > 0 and not anchor[lo] do
+      lo = lo - 1
+    end
+    while hi <= #parsed and not anchor[hi] do
+      hi = hi + 1
+    end
+    local last = math.min(hi <= #parsed and anchor[hi] - 1 or positional, positional)
+    return lo > 0 and anchor[lo] + 1 or 1, last
+  end
+
   for i, cell in ipairs(parsed) do
     local prev = i <= positional and prev_cells[i] or nil
     if prev and prev.cell_type == cell.cell_type and prev.source == sources[i] then
@@ -309,11 +322,16 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
     end
   end
 
+  -- Of several stored cells with this text, the one between the exact matches
+  -- around it, so a delete or edit of one of two identical cells leaves the
+  -- other its own entry.
   for i, cell in ipairs(parsed) do
     if not matched[i] then
-      local j, prev = find_exact_unused(prev_cells, used_prev, cell.cell_type, sources[i])
-      if prev then
-        matched[i] = prev
+      local first, last = between_anchors(i)
+      local j = find_exact_unused(prev_cells, used_prev, cell.cell_type, sources[i], first, last)
+        or find_exact_unused(prev_cells, used_prev, cell.cell_type, sources[i], 1, #prev_cells)
+      if j then
+        matched[i] = prev_cells[j]
         used_prev[j] = true
         anchor[i] = j
       end
@@ -326,16 +344,9 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
   -- and a cell undo brings back no longer matches its stored source exactly.
   for i, cell in ipairs(parsed) do
     if not matched[i] then
-      local lo, hi = i - 1, i + 1
-      while lo > 0 and not anchor[lo] do
-        lo = lo - 1
-      end
-      while hi <= #parsed and not anchor[hi] do
-        hi = hi + 1
-      end
       local candidates = {}
-      local last = math.min(hi <= #parsed and anchor[hi] - 1 or positional, positional)
-      for j = lo > 0 and anchor[lo] + 1 or 1, last do
+      local first, last = between_anchors(i)
+      for j = first, last do
         candidates[#candidates + 1] = j
       end
       for j = positional + 1, #prev_cells do
@@ -351,11 +362,15 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
     end
   end
 
-  for i, cell in ipairs(parsed) do
-    local prev = i <= positional and prev_cells[i] or nil
-    if not matched[i] and prev and not used_prev[i] and prev.cell_type == cell.cell_type then
-      matched[i] = prev
-      used_prev[i] = true
+  -- Once cells were added or deleted, the stored cell at a position may be a
+  -- deleted one, so a cell nothing else matched gets a new entry.
+  if #parsed == positional then
+    for i, cell in ipairs(parsed) do
+      local prev = prev_cells[i]
+      if not matched[i] and not used_prev[i] and prev.cell_type == cell.cell_type then
+        matched[i] = prev
+        used_prev[i] = true
+      end
     end
   end
 

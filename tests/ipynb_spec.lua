@@ -816,3 +816,53 @@ describe("ipynb cell attachments", function()
     assert.are.same({ ["raw.png"] = png }, saved[2].attachments)
   end)
 end)
+
+describe("ipynb matching with identical and deleted cells", function()
+  -- Buffer lines:
+  -- 1 "# %%" 2 "df.head()"        3 ""
+  -- 4 "# %%" 5 "df = df.dropna()" 6 ""
+  -- 7 "# %%" 8 "df.head()"
+  local state
+  before_each(function()
+    local function code(id, source)
+      local out = { output_type = "stream", name = "stdout", text = { "OUT-" .. id } }
+      return { id = id, cell_type = "code", metadata = vim.empty_dict(), execution_count = 1, outputs = { out }, source = { source } }
+    end
+    local _
+    _, state = ipynb.to_lines({ cells = { code("A", "df.head()"), code("B", "df = df.dropna()"), code("C", "df.head()") } })
+  end)
+
+  --- Each expected cell is { id, output }; id = false asks for a new id.
+  local function assert_saved(lines, expected)
+    local saved = ipynb.from_lines(lines, state).cells
+    assert.are.equal(#expected, #saved)
+    for i, want in ipairs(expected) do
+      local got = saved[i]
+      if want[1] then
+        assert.are.equal(want[1], got.id, "id of cell " .. i)
+      else
+        assert.is_nil(({ A = true, B = true, C = true })[got.id], "id of cell " .. i)
+      end
+      local texts = {}
+      for j, out in ipairs(got.outputs) do
+        texts[j] = table.concat(out.text)
+      end
+      assert.are.same(want[2] and { want[2] } or {}, texts, "outputs of cell " .. i)
+    end
+  end
+
+  it("keeps the second of two identical cells when the first is deleted", function()
+    assert_saved({ "# %%", "df = df.dropna()", "", "# %%", "df.head()" }, { { "B", "OUT-B" }, { "C", "OUT-C" } })
+  end)
+
+  it("keeps the second of two identical cells when the first is edited below a new cell", function()
+    assert_saved(
+      { "# %%", "x = 0", "", "# %%", "df.head(3)", "", "# %%", "df = df.dropna()", "", "# %%", "df.head()" },
+      { { false }, { "A", "OUT-A" }, { "B", "OUT-B" }, { "C", "OUT-C" } }
+    )
+  end)
+
+  it("gives a rewritten cell next to a deleted one a new entry", function()
+    assert_saved({ "# %%", "df.head()", "", "# %%", "plot(df)" }, { { "A", "OUT-A" }, { false } })
+  end)
+end)
