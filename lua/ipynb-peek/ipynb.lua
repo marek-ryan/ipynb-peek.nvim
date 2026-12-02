@@ -321,9 +321,12 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
     return lo > 0 and anchor[lo] + 1 or 1, last
   end
 
-  --- With the cell count unchanged, the stored entry between the ones the
-  --- cells above and below buffer cell i match, whatever its text, so a cell
-  --- emptied above an empty one does not take that one's entry.
+  local by_text
+
+  --- With the cell count unchanged, the stored entry between the one the cell
+  --- above buffer cell i matches and the one whose text the cell below holds,
+  --- whatever i's text, so a cell emptied above an empty one does not take
+  --- that one's entry.
   local function between_neighbors(i)
     local k, below = anchor[i - 1], parsed[i + 1]
     if #parsed ~= positional or not k or not below or k + 2 > positional or used_prev[k + 1] then
@@ -333,10 +336,22 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
     if own.cell_type ~= parsed[i].cell_type or next_prev.cell_type ~= below.cell_type then
       return nil
     end
-    if
-      anchor[i + 1] == k + 2
-      or (not matched[i + 1] and not used_prev[k + 2] and same_text(next_prev, i + 1))
-    then
+    -- A cell swapped with this one still holds that entry's text.
+    if not by_text then
+      by_text = {}
+      for x, source in ipairs(sources) do
+        for _, text in ipairs({ source, alt[x] }) do
+          by_text[text] = by_text[text] or {}
+          table.insert(by_text[text], x)
+        end
+      end
+    end
+    for _, x in ipairs(own.source and by_text[own.source] or {}) do
+      if x ~= i and not matched[x] and parsed[x].cell_type == own.cell_type then
+        return nil
+      end
+    end
+    if not matched[i + 1] and not used_prev[k + 2] and same_text(next_prev, i + 1) then
       return k + 1
     end
   end
@@ -349,15 +364,16 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
     end
   end
 
-  -- A text stored more than once matches by position only by chance, e.g.
-  -- after a cell was inserted above it, so those cells go by order below.
+  -- A text stored more than once matches by position only by chance after a
+  -- cell was added or removed above it, so then those cells go by order below.
+  local same_count = #parsed == positional
   for i, cell in ipairs(parsed) do
     local prev = i <= positional and prev_cells[i] or nil
     if
       prev
       and prev.cell_type == cell.cell_type
       and same_text(prev, i)
-      and copies[prev.source] == 1
+      and (same_count or copies[prev.source] == 1)
     then
       matched[i] = prev
       used_prev[i] = true
@@ -380,6 +396,30 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
         used_prev[j] = true
         anchor[i] = j
         at[i] = j
+      end
+    end
+  end
+
+  -- Cells with the same text keep the order of their stored entries, so a
+  -- moved cell's copy lined up by position does not swap with it.
+  local groups = {}
+  for i, cell in ipairs(parsed) do
+    local j = anchor[i]
+    local source = j and j <= positional and prev_cells[j].source
+    if source and copies[source] > 1 then
+      groups[cell.cell_type] = groups[cell.cell_type] or {}
+      local group = groups[cell.cell_type][source] or { cells = {}, entries = {} }
+      groups[cell.cell_type][source] = group
+      table.insert(group.cells, i)
+      table.insert(group.entries, j)
+    end
+  end
+  for _, by_source in pairs(groups) do
+    for _, group in pairs(by_source) do
+      table.sort(group.entries)
+      for n, i in ipairs(group.cells) do
+        local j = group.entries[n]
+        matched[i], anchor[i], at[i] = prev_cells[j], j, j
       end
     end
   end

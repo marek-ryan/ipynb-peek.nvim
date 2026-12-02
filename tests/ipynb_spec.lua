@@ -1035,6 +1035,26 @@ describe("ipynb matching with cells added or deleted elsewhere", function()
     local stored = { { "p1", p }, { "p2", p }, { "a", "a = 1" }, { "p3", p } }
     assert.are.same({ "NEW", "p1", "p2", "a", "p3" }, ids_for(stored, { "x = 9", p, p, "a = 1", p }))
   end)
+
+  it("keeps repeated cells on their own entries when no cell was added or removed", function()
+    local swapped = { { "a", "x = 2" }, { "b", "x = 1" }, { "c", "x = 2" }, { "d", "x = 1" } }
+    assert.are.same({ "b", "a", "c", "d" }, ids_for(swapped, { "x = 1", "x = 2", "x = 2", "x = 1" }))
+    local twice = { { "a", "df.describe()" }, { "b", "df.describe()" }, { "c", "x = 2" } }
+    assert.are.same({ "a", "b", "c" }, ids_for(twice, { "df.describe() # v2", "df.describe()", "x = 2" }))
+    local blanks = { { "a", "import numpy as np" }, { "b", "x = 1" }, { "c", "" }, { "d", "" } }
+    assert.are.same({ "a", "b", "c", "d" }, ids_for(blanks, { "", "x = 1", "", "" }))
+  end)
+
+  it("keeps a moved cell's copy in order with it", function()
+    local p = "print(1)"
+    local stored = { { "p1", p }, { "p2", p }, { "a", "a = 1" } }
+    assert.are.same({ "a", "p1", "p2" }, ids_for(stored, { "a = 1", p, p }))
+  end)
+
+  it("follows a swapped cell's text over its position", function()
+    local stored = { { "a", "df.tail()" }, { "b", 'print("out-A")' }, { "c", "" }, { "d", "result = f(1, 2)" } }
+    assert.are.same({ "a", "d", "c", "b" }, ids_for(stored, { "df.tail()", "result = f(1, 2)", "", 'print("out-A")' }))
+  end)
 end)
 
 describe("ipynb cell metadata the marker shows", function()
