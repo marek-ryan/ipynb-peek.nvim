@@ -117,6 +117,23 @@ describe("output.format_outputs", function()
     assert.are.same({ "ab本語", "a 本語", "日 x", "日", "xy b" }, texts(parts))
   end)
 
+  it("replays a long run of carriage returns as a terminal shows it", function()
+    local bar = {}
+    for i = 1, 2000 do
+      local filled = math.floor(i % 100 / 10) + 1
+      bar[i] = ("\r%3d%%|%s%s| %4d/2000"):format(i % 100, ("█"):rep(filled), (" "):rep(10 - filled), i)
+    end
+    local parts = output.format_outputs({
+      stream(table.concat(bar) .. "\n" .. table.concat(bar) .. "\rdone\n"),
+      -- a composing character shares the cell of the one before it
+      stream("loading 12345\rok\nreading\r\rab\ne\204\129x\rcd\n", "stderr"),
+    })
+    assert.are.same(
+      { "  0%|█         | 2000/2000", "done|█         | 2000/2000", "okading 12345", "abading", "cd" },
+      texts(parts)
+    )
+  end)
+
   it("picks markdown, then an image, then text/plain, then a placeholder", function()
     local function data(d)
       return { output_type = "display_data", metadata = {}, data = d }

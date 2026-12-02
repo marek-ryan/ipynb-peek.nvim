@@ -99,10 +99,39 @@ local function strip_ansi(text)
   )
 end
 
+local function strwidth(text)
+  return text:find("[\128-\255]") and vim.api.nvim_strwidth(text) or #text
+end
+
+--- {line}, whose only control characters are carriage returns, replayed a
+--- segment at a time: each one covers the start of what is shown. Nil when
+--- a segment would cut into text that is not ASCII.
+local function overlay(line)
+  local shown, cells, from = "", 0, 1
+  while from do
+    local cr = line:find("\r", from, true)
+    local segment = line:sub(from, (cr or 0) - 1)
+    from = cr and cr + 1
+    local width = strwidth(segment)
+    if width >= cells then
+      shown, cells = segment, width
+    elseif width > 0 then
+      if shown:find("[\128-\255]") then
+        return nil
+      end
+      shown = segment .. shown:sub(width + 1)
+    end
+  end
+  return shown
+end
+
 --- Replays carriage returns, backspaces and tabs on one line the way a
 --- terminal would, so a progress bar shows only its last state.
 local function settle(line)
-  if line:find("[\r\b\t]") then
+  local replayed = line:find("\r", 1, true) and not line:find("[%z\1-\12\14-\31\127]") and overlay(line)
+  if replayed then
+    line = replayed
+  elseif line:find("[\r\b\t]") then
     -- a wide character fills its first cell and leaves "" in the rest;
     -- spans holds the first and last cell of the one covering a cell
     local screen, spans, col, last = {}, {}, 0, 0
@@ -330,10 +359,6 @@ function M.format_outputs(outputs)
     end
   end
   return parts
-end
-
-local function strwidth(text)
-  return text:find("[\128-\255]") and vim.api.nvim_strwidth(text) or #text
 end
 
 --- Last byte and display width of the character starting at byte {at}.
