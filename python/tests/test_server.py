@@ -773,6 +773,28 @@ class TestLiveOutputs(unittest.TestCase):
         self.assertEqual([s.get("aborted") for s in statuses], [True, True])
         self.assertEqual([s["execution_count"] for s in statuses], [None, None])
 
+    def test_interrupt_outside_the_cells_code_leaves_it_not_run(self):
+        self.session._km = mock.Mock()
+        self._start("m1", 0, 1)
+        self.session.cmd_interrupt({})
+        self._iopub("m1", "status", execution_state="idle")
+        status = [e for e in self.events if e.get("type") == "cell_status"][-1]
+        self.assertEqual((status["execution_count"], status.get("aborted")), (None, True))
+        self.assertNotIn(0, self.session.exec_state)
+        self.assertNotIn(1, self.session.exec_count_to_cell)
+        self.session._km = None
+
+    def test_interrupted_cell_with_a_keyboard_interrupt_error_keeps_its_count(self):
+        self.session._km = mock.Mock()
+        self._start("m1", 0, 1)
+        self.session.cmd_interrupt({})
+        self._iopub("m1", "error", ename="KeyboardInterrupt", evalue="", traceback=[])
+        self._iopub("m1", "status", execution_state="idle")
+        status = [e for e in self.events if e.get("type") == "cell_status"][-1]
+        self.assertEqual((status["execution_count"], status["has_error"]), (1, True))
+        self.assertNotIn("aborted", status)
+        self.session._km = None
+
     def test_restart_says_when_the_new_kernel_does_not_start(self):
         with mock.patch.object(self.session, "_ensure_kernel", side_effect=RuntimeError("no kernel")):
             reply = self.session.cmd_restart({})

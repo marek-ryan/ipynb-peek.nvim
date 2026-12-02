@@ -1039,6 +1039,14 @@ class NotebookSession:
         # A request aborted behind an error or interrupt goes busy and idle with nothing
         # between, and leaves the cell as it was.
         aborted = not run_info.get("started")
+        # An interrupt outside the cell's code (as while the kernel takes the request)
+        # ends it with no error and no count of its own: the code did not run.
+        if not aborted and run_info.get("interrupted") and not cell.get("has_error"):
+            aborted = True
+            ec = cell.get("execution_count")
+            cell["execution_count"] = None
+            if ec is not None and self.exec_count_to_cell.get(int(ec)) == idx:
+                del self.exec_count_to_cell[int(ec)]
         if not aborted:
             cell["duration_ms"] = int((time.monotonic() - run_info["start_time"]) * 1000)
             ec = cell.get("execution_count")
@@ -1244,6 +1252,8 @@ class NotebookSession:
     def cmd_interrupt(self, _msg: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
             km = self._km
+            for info in self._running_msgs.values():
+                info["interrupted"] = True
         if km is None or not km.is_alive():
             return {"ok": False, "error": "kernel is not running"}
         try:
