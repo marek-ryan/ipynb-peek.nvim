@@ -522,3 +522,85 @@ describe("ipynb output reports after cell edits", function()
     })
   end)
 end)
+
+describe("ipynb files that cannot be read as notebooks", function()
+  local path, bufnr, messages, notify
+
+  before_each(function()
+    path = vim.fn.tempname() .. ".ipynb"
+    bufnr = vim.api.nvim_create_buf(false, false)
+    vim.api.nvim_buf_set_name(bufnr, path)
+    vim.api.nvim_set_current_buf(bufnr)
+    messages = {}
+    notify = vim.notify
+    vim.notify = function(msg)
+      messages[#messages + 1] = msg
+    end
+  end)
+
+  after_each(function()
+    vim.notify = notify
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+    vim.fn.setfperm(path, "rw-r--r--")
+    os.remove(path)
+  end)
+
+  local function bytes()
+    return table.concat(vim.fn.readfile(path, "b"), "\n")
+  end
+
+  for name, text in pairs({
+    ["truncated JSON"] = '{\n "cells": [\n',
+    ["a JSON list"] = "[1, 2, 3]\n",
+    ["an object without cells"] = '{"name": "x"}\n',
+    ["an nbformat 3 file"] = '{"nbformat": 3, "worksheets": []}\n',
+  }) do
+    it("shows the text of " .. name .. " and refuses to save over it", function()
+      vim.fn.writefile(vim.split(text, "\n", { plain = true }), path, "b")
+      ipynb.read_buffer(bufnr, path)
+      assert.are.same(vim.fn.readfile(path), vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+      assert.is_false(vim.bo[bufnr].modified)
+      assert.is_truthy(messages[1]:find("could not be read as a notebook", 1, true))
+
+      vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "x = 1" })
+      ipynb.write_buffer(bufnr, path)
+      assert.are.equal(text, bytes())
+      assert.is_true(vim.bo[bufnr].modified)
+    end)
+  end
+
+  it("refuses to save over a file it cannot read", function()
+    local original = ipynb.encode_notebook({ cells = {} })
+    vim.fn.writefile(vim.split(original, "\n", { plain = true }), path, "b")
+    vim.fn.setfperm(path, "-w-------")
+    ipynb.read_buffer(bufnr, path)
+    ipynb.write_buffer(bufnr, path)
+    vim.fn.setfperm(path, "rw-r--r--")
+    assert.are.equal(original, bytes())
+  end)
+
+  it("reads the file again once it is fixed", function()
+    vim.fn.writefile({ '{"cells": [' }, path)
+    ipynb.read_buffer(bufnr, path)
+    vim.fn.writefile({ '{"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": []}' }, path)
+    ipynb.read_buffer(bufnr, path)
+    assert.are.equal("python", vim.bo[bufnr].filetype)
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "# %%", "x = 1" })
+    ipynb.write_buffer(bufnr, path)
+    assert.are.equal("x = 1", table.concat(vim.json.decode(bytes()).cells[1].source))
+  end)
+
+  it("opens a new file and a 0-byte file as empty notebooks that save", function()
+    for _, make in ipairs({ function() end, function()
+      vim.fn.writefile({}, path, "b")
+    end }) do
+      os.remove(path)
+      make()
+      ipynb.read_buffer(bufnr, path)
+      assert.are.same({ "# %%", "" }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+      assert.are.equal(0, #messages)
+      ipynb.write_buffer(bufnr, path)
+      assert.are.equal(4, vim.json.decode(bytes()).nbformat)
+    end
+  end)
+end)
