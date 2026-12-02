@@ -296,6 +296,20 @@ describe("M.run_cell_and_advance", function()
     assert.is_truthy(notifications[#notifications]:find("not a code cell", 1, true))
   end)
 
+  it("stops run all at a cell the kernel aborted", function()
+    make_buffer({ "# %%", "a = 1", "# %%", "b = 2" }, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    requests = {}
+
+    M.run_all()
+    assert.are.same({ "execute", 0 }, { requests[1].cmd, requests[1].fields.index })
+    requests[1].cb({ ok = true })
+    last_start_opts.on_event({ type = "cell_status", index = 0, status = "idle", execution_count = 3, aborted = true })
+    assert.are.equal(1, #requests)
+    assert.are.equal("[ipynb-peek] run all stopped: the kernel did not run cell 1", notifications[#notifications])
+  end)
+
   it("says what a restart did to the kernel and to running cells", function()
     make_buffer(mixed, vim.fn.tempname() .. ".ipynb")
     M.open()

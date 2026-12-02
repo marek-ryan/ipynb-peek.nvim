@@ -625,6 +625,11 @@ local function step_queue(sess, queue, position, generation, label)
       drop_chain(sess)
       return
     end
+    if status_info.aborted then
+      say(sess, label .. " stopped: the kernel did not run cell " .. (status_info.index + 1), vim.log.levels.WARN)
+      drop_chain(sess)
+      return
+    end
     step_queue(sess, queue, position + 1, generation, label)
   end
   run.waiters[entry.anchor] = waiter
