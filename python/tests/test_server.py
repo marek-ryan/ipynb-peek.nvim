@@ -549,6 +549,34 @@ class TestLiveOutputs(unittest.TestCase):
         # the preview still shows the frame being written
         self.assertEqual(render.apply_carriage_returns(shown).split("\n")[-1], "par")
 
+    def test_stream_settles_by_cell_as_neovim_replays_it(self):
+        bar = "".join(
+            f"\r{i % 100:3d}%|{'█' * (i % 100 // 10 + 1)}{' ' * (9 - i % 100 // 10)}| {i:4d}/2000"
+            for i in range(1, 2001)
+        )
+        # chunks and the lines tests/output_spec.lua expects Neovim to show for them
+        cases = [
+            (["\r  0%|  | 0/2\r 50%|# | 1/2", "\r100%|##| 2/2\n"], ["100%|##| 2/2"]),
+            (["abcdef\rXY\nab\bc\n"], ["XYcdef", "ac"]),
+            (
+                ["日本語\rab\n日本語\ra\n日本\bx\nab\b\b日\na日b\rxy\n"],
+                ["ab本語", "a 本語", "日 x", "日", "xy b"],
+            ),
+            (
+                [bar + "\n" + bar + "\rdone\n"],
+                ["  0%|█         | 2000/2000", "done|█         | 2000/2000"],
+            ),
+            (["loading 12345\rok\nreading\r\rab\néx\rcd\n"], ["okading 12345", "abading", "cd"]),
+            (["日本語テキスト\r", "ab\n", "日本\b\bX\n"], ["ab本語テキスト", "日X"]),
+            (["日本\b", "\bX", "\n"], ["日X"]),
+        ]
+        for chunks, shown in cases:
+            text = ""
+            for chunk in chunks:
+                text = server._append_stream(text, chunk)
+            lines = [line.rstrip() for line in text.split("\n")[:-1]]
+            self.assertEqual(lines, shown, chunks)
+
     def test_preview_renders_a_burst_once_and_ends_on_the_final_state(self):
         sse = self.session.add_sse_client()
         with mock.patch.object(

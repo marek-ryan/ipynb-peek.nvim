@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from typing import Any
+import unicodedata
 import urllib.parse
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -136,29 +137,39 @@ def _settle_line(line: str, partial: bool) -> str:
         if partial and len(parts) > 1:
             return last + "\r" + parts[-1]
         return parts[-1] or last
-    if "\b" in line:
-        screen: list[str] = []
-        col = 0
-        for ch in line:
-            if ch == "\r":
-                col = 0
-            elif ch == "\b":
-                col = max(0, col - 1)
-            else:
-                if col < len(screen):
-                    screen[col] = ch
-                else:
-                    screen.append(ch)
-                col += 1
-        shown = "".join(screen)
-    else:
-        shown, col = "", 0
-        for part in line.split("\r"):
-            shown = part + shown[len(part):]
-            col = len(part)
-    if partial and col < len(shown):
+    # One entry per terminal cell; "" is the right half of a wide character.
+    screen: list[str] = []
+    col = 0
+    for ch in line:
+        if ch == "\r":
+            col = 0
+        elif ch == "\b":
+            col = max(0, col - 1)
+        elif col and unicodedata.category(ch) in ("Mn", "Me"):
+            start = col - 1
+            while start and screen[start] == "":
+                start -= 1
+            screen[start] += ch
+        else:
+            width = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+            # A wide character written over in part goes, as in a terminal.
+            for cell in range(col, min(col + width, len(screen))):
+                start = cell
+                while start and screen[start] == "":
+                    start -= 1
+                end = start + 1
+                while end < len(screen) and screen[end] == "":
+                    end += 1
+                screen[start:end] = [" "] * (end - start)
+            screen[col:col + width] = [ch] + [""] * (width - 1)
+            col += width
+    shown = "".join(screen)
+    if partial and col < len(screen):
+        if screen[col] == "":
+            # The cursor sits inside a wide character; the next chunk replays the raw line.
+            return line
         # Writing the start again puts the cursor back for the next chunk.
-        return shown + "\r" + shown[:col]
+        return shown + "\r" + "".join(screen[:col])
     return shown
 
 
