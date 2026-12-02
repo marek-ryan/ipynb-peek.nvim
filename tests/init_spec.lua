@@ -1947,3 +1947,31 @@ describe("reports of a running cell while cells are added", function()
     assert.are.equal(1, #sent_syncs())
   end)
 end)
+
+describe("the startup render", function()
+  after_each(function()
+    M.close_all()
+    new_client = stub_client
+  end)
+
+  it("goes out before a run asked for as the server becomes ready", function()
+    new_client = real_client.new
+    M.close_all()
+    requests = {}
+    make_buffer({ "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    M.run_cell()
+    assert.is_true(vim.wait(1000, function()
+      return #sent_executes() == 1
+    end))
+    local order = {}
+    for _, r in ipairs(requests) do
+      if r.cmd == "render" or r.cmd == "execute" then
+        table.insert(order, r.cmd)
+      end
+    end
+    assert.are.same({ "render", "execute" }, order)
+  end)
+end)

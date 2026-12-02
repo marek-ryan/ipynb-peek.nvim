@@ -74,7 +74,9 @@ function M.begin(bufnr)
     error = nil,
     runtime = runtime.new(),
     --- run requests made while the session starts, sent once its server is ready
+    --- and the startup render has gone out
     ready_queue = {},
+    rendered = false,
     preview_on_ready = false,
     startup_timer = nil,
     --- run all / run slice chain: anchor of the running cell -> waiter, the

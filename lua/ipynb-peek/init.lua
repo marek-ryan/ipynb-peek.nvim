@@ -351,7 +351,8 @@ local start_session
 --- request was refused, with the reason notified.
 local function with_session(bufnr, fn)
   local sess = session.get(bufnr)
-  if sess and sess:is_starting() then
+  -- a render that reaches the server after a run resets the running cell
+  if sess and (sess:is_starting() or (sess:is_active() and not sess.rendered)) then
     table.insert(sess.ready_queue, fn)
     return true
   end
@@ -1474,6 +1475,7 @@ function start_session(bufnr)
     warn_if_unparseable(cells.parse(bufnr), vim.api.nvim_get_current_buf() ~= bufnr and sess or nil)
     -- queued runs go out behind the render, which sets the kernel's working directory
     schedule_render(sess, 0, function()
+      sess.rendered = true
       local queued = sess.ready_queue
       sess.ready_queue = {}
       for _, fn in ipairs(queued) do
