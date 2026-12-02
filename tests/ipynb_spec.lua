@@ -713,6 +713,26 @@ describe("ipynb writes to a file other than the buffer's own", function()
     assert.is_truthy(read(dir .. "/c.ipynb"):find("c = 3", 1, true))
     assert.are.equal(original, read(own))
   end)
+
+  it("refuses to append to a notebook or write a range of lines as one", function()
+    local notices = {}
+    local notify = vim.notify
+    vim.notify = function(msg)
+      notices[#notices + 1] = msg
+    end
+    local other = dir .. "/other.ipynb"
+    vim.fn.writefile(vim.split(original, "\n", { plain = true }), other, "b")
+    pcall(vim.cmd, "write >> " .. vim.fn.fnameescape(other))
+    pcall(vim.cmd, "1,2write! " .. vim.fn.fnameescape(other))
+    pcall(vim.cmd, "1,2write " .. vim.fn.fnameescape(dir .. "/part.ipynb"))
+    vim.notify = notify
+    assert.are.equal(original, read(other))
+    assert.are.equal(original, read(own))
+    assert.are.equal(0, vim.fn.filereadable(dir .. "/part.ipynb"))
+    assert.are.equal(3, #notices)
+    assert.is_truthy(notices[1]:find("appended lines", 1, true))
+    assert.is_truthy(notices[3]:find("a range of lines", 1, true))
+  end)
 end)
 
 describe("ipynb save keeps the file it replaces", function()
