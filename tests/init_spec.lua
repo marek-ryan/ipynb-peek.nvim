@@ -1875,3 +1875,75 @@ describe("run all while cells are added or deleted", function()
     assert.is_truthy(notifications[#notifications]:find("run all stopped", 1, true))
   end)
 end)
+
+describe("reports of a running cell while cells are added", function()
+  local ipynb = require("ipynb-peek.ipynb")
+
+  before_each(function()
+    M.close_all()
+    requests = {}
+  end)
+
+  after_each(function()
+    M.close_all()
+    new_client = stub_client
+  end)
+
+  local function sent_syncs()
+    return vim.tbl_filter(function(r)
+      return r.cmd == "sync"
+    end, requests)
+  end
+
+  local function stream(index, text)
+    last_start_opts.on_event({
+      type = "cell_outputs",
+      index = index,
+      execution_count = 2,
+      outputs = { { output_type = "stream", name = "stdout", text = text } },
+    })
+  end
+
+  it("keeps them off a cell added above it", function()
+    local bufnr = make_buffer({ "# %%", "for i in range(3): print(i)" }, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    M.run_cell()
+    last_start_opts.on_event({ type = "cell_status", index = 0, status = "busy" })
+    requests = {}
+
+    vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "# %%", "x = 'NEW'" })
+    -- sent before the server moved the running cell
+    stream(0, "0\n")
+    last_start_opts.on_event({ type = "cell_status", index = 0, status = "busy", execution_count = 2 })
+    assert.are.equal(1, #sent_syncs())
+    sent_syncs()[1].cb({ ok = true })
+    stream(1, "0\n1\n")
+
+    local nb = vim.json.decode(ipynb.buffer_to_json(bufnr))
+    assert.are.same({ vim.NIL, 0 }, { nb.cells[1].execution_count, #nb.cells[1].outputs })
+    assert.are.same({ 2, 1 }, { nb.cells[2].execution_count, #nb.cells[2].outputs })
+  end)
+
+  it("syncs at once when an edit changes the number of cells", function()
+    new_client = real_client.new
+    local bufnr = make_buffer({ "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    assert.is_true(vim.wait(1000, function()
+      return #vim.tbl_filter(function(r)
+        return r.cmd == "render"
+      end, requests) == 1
+    end))
+    requests = {}
+
+    vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "# %%", "y = 0" })
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
+    assert.are.equal(1, #sent_syncs())
+    -- an edit inside a cell still waits out the debounce
+    vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { "y = 1" })
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
+    assert.are.equal(1, #sent_syncs())
+  end)
+end)

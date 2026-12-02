@@ -218,6 +218,7 @@ local function schedule_render(sess, delay, after)
     local path = vim.api.nvim_buf_get_name(bufnr)
     local dir = vim.fn.fnamemodify(path, ":h")
     local content = ipynb.buffer_to_json(bufnr)
+    sess.synced_cells = #cells.parse(bufnr)
     sess.client:request("render", { notebook = content, dir = dir, path = path }, function(decoded)
       if not decoded.ok then
         say(sess, "render error: " .. tostring(decoded.error), vim.log.levels.ERROR)
@@ -265,7 +266,17 @@ local function send_sync_payload(sess)
       source = cells.display_source_from_lines(lines, cell),
     })
   end
+  -- the server moves its cell indices with this sync; reports sent before it
+  -- did still name the old ones
+  local remaps = sess.synced_cells ~= nil and #parsed ~= sess.synced_cells
+  sess.synced_cells = #parsed
+  if remaps then
+    sess.remaps = sess.remaps + 1
+  end
   sess.client:request("sync", { cells = live_cells }, function(decoded)
+    if remaps then
+      sess.remaps = sess.remaps - 1
+    end
     if not decoded.ok then
       say(sess, "sync error: " .. tostring(decoded.error), vim.log.levels.ERROR)
     end
@@ -276,6 +287,16 @@ end
 local function sync_now(sess)
   sess.client:cancel_key("sync")
   send_sync_payload(sess)
+end
+
+--- Syncs at once when cells were added or deleted since the last sync, as
+--- indices sent or received meanwhile point at the wrong cells.
+local function sync_if_moved(sess)
+  if sess.synced_cells ~= nil and #cells.parse(sess.bufnr) ~= sess.synced_cells then
+    sync_now(sess)
+    return true
+  end
+  return false
 end
 
 local function schedule_sync(sess)
@@ -434,6 +455,7 @@ function M.run_cell(advance)
       say(sess, "run skipped: its cell was deleted", vim.log.levels.WARN)
       return
     end
+    sync_if_moved(sess)
     sess.client:request("execute", { index = current, code = source }, function(decoded)
       if not decoded.ok then
         say(sess, "execute error: " .. tostring(decoded.error), vim.log.levels.ERROR)
@@ -606,6 +628,7 @@ local function step_queue(sess, queue, position, generation, label)
   end
   run.waiters[entry.anchor] = waiter
 
+  sync_if_moved(sess)
   sess.client:request("execute", { index = index, code = source }, function(decoded)
     if decoded.ok then
       waiter.sent = true
@@ -1216,6 +1239,10 @@ local function handle_event(sess, decoded)
     open_file_at(decoded.path, decoded.line)
   elseif etype == "kernel" then
     sess.runtime:set_kernel(decoded)
+  elseif (etype == "cell_outputs" or etype == "cell_status") and (sync_if_moved(sess) or sess.remaps > 0) then
+    -- dropped: its index may be from before the server's remap, and the
+    -- cells_status that sync sends restores every status
+    return
   elseif etype == "cell_outputs" then
     ipynb.update_cell_outputs(bufnr, decoded.index, decoded.execution_count, decoded.outputs)
   elseif etype == "dag_status" then
@@ -1382,7 +1409,9 @@ local function register_session_autocmds(sess)
     group = aug,
     buffer = bufnr,
     callback = function()
-      schedule_sync(sess)
+      if not sync_if_moved(sess) then
+        schedule_sync(sess)
+      end
     end,
   })
   vim.api.nvim_create_autocmd("InsertEnter", {
