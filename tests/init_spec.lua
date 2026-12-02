@@ -2158,3 +2158,34 @@ describe("the startup render", function()
     assert.are.same({ "render", "execute" }, order)
   end)
 end)
+
+describe("variables", function()
+  local orig_notify = vim.notify
+  local notified
+
+  before_each(function()
+    M.close_all()
+    requests = {}
+    notified = {}
+    vim.notify = function(msg, level)
+      table.insert(notified, { msg, level })
+    end
+  end)
+
+  after_each(function()
+    vim.notify = orig_notify
+    M.close_all()
+  end)
+
+  it("shows the reply of a busy kernel as a warning", function()
+    make_buffer({ "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    M.variables()
+    local request = vim.tbl_filter(function(r)
+      return r.cmd == "variables"
+    end, requests)[1]
+    request.cb({ ok = false, error = "the kernel is busy running a cell; try again when it finishes" })
+    assert.are.equal(vim.log.levels.WARN, notified[#notified][2])
+  end)
+end)
