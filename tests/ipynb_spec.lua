@@ -722,3 +722,32 @@ describe("ipynb notebooks older than nbformat 4.5", function()
     assert.is_truthy(saved.cells[2].id)
   end)
 end)
+
+describe("ipynb empty notebooks", function()
+  it("saves an untouched empty notebook with no cells, and what is typed once there is something", function()
+    local path = vim.fn.tempname() .. ".ipynb"
+    local original = ipynb.encode_notebook({ cells = {} })
+    vim.fn.writefile(vim.split(original, "\n", { plain = true }), path, "b")
+    local bufnr = vim.api.nvim_create_buf(false, false)
+    vim.api.nvim_buf_set_name(bufnr, path)
+    vim.api.nvim_set_current_buf(bufnr)
+    ipynb.read_buffer(bufnr, path)
+    assert.are.same({ "# %%", "" }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+
+    local function save()
+      ipynb.write_buffer(bufnr, path)
+      assert.is_false(vim.bo[bufnr].modified)
+      return table.concat(vim.fn.readfile(path, "b"), "\n")
+    end
+    assert.are.equal(original, save())
+    assert.are.equal(original, save())
+
+    vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { "x = 1" })
+    local cells = vim.json.decode(save()).cells
+    assert.are.equal(1, #cells)
+    assert.are.equal("x = 1", table.concat(cells[1].source))
+
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+    os.remove(path)
+  end)
+end)

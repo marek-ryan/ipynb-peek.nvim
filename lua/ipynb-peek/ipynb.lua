@@ -735,7 +735,20 @@ function M.write_buffer(bufnr, path)
     return
   end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local nb = M.from_lines(lines, vim.b[bufnr].ipynb_state)
+  local state = vim.b[bufnr].ipynb_state
+  local nb = M.from_lines(lines, state)
+  -- read_buffer shows a notebook without cells as one blank code cell; left blank, it saves as none.
+  local only = nb.cells[1]
+  if
+    #nb.cells == 1
+    and type(state) == "table"
+    and is_empty_table(state.cells)
+    and only.cell_type == "code"
+    and is_empty_table(only.metadata)
+    and vim.trim(table.concat(only.source)) == ""
+  then
+    nb.cells = {}
+  end
   local json_text = M.encode_notebook(nb)
 
   local ok, err = pcall(atomic_write, path, json_text)
