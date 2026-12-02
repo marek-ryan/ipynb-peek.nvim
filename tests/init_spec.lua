@@ -1686,11 +1686,11 @@ describe("several notebooks", function()
     vim.api.nvim_win_set_cursor(0, { 2, 0 })
     requests = {}
     M.run_cell()
-    -- the server fails what is still pending once the buffer is gone
+    -- a failure that lands once the buffer is gone still names its notebook
     vim.api.nvim_buf_delete(a, { force = true })
-    requests[1].cb({ ok = false, error = "preview server stopped" })
+    requests[1].cb({ ok = false, error = "preview server exited" })
     assert.are.equal(
-      "[ipynb-peek] " .. name_a .. ": execute error: preview server stopped",
+      "[ipynb-peek] " .. name_a .. ": execute error: preview server exited",
       notifications[#notifications]
     )
 

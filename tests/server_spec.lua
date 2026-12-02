@@ -111,6 +111,27 @@ describe("server.start with a fixed port", function()
   end)
 end)
 
+describe("server pending replies", function()
+  it("are dropped on a stop and failed when the server exits", function()
+    local srv = server.new()
+    local replies = {}
+    local function record(decoded)
+      table.insert(replies, decoded)
+    end
+    srv.pending[1] = record
+    srv:stop()
+    vim.wait(100)
+    assert.are.same({}, replies)
+
+    assert.is_true(srv:start({ server_script = script, python = vim.fn.exepath("false") }))
+    srv.pending[1] = record
+    assert.is_true(vim.wait(5000, function()
+      return #replies > 0
+    end))
+    assert.are.same({ ok = false, error = "preview server exited" }, replies[1])
+  end)
+end)
+
 describe("server.start with a Python that cannot run", function()
   it("returns false with the reason instead of throwing", function()
     local srv = server.new()
