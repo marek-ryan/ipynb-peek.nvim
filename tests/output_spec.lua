@@ -107,6 +107,11 @@ describe("output.format_outputs", function()
     assert.are.equal("IpynbPeekOutput", parts[1].lines[1][2])
   end)
 
+  it("drops charset selects, like the ESC ( B of tput sgr0", function()
+    local parts = output.format_outputs({ stream("a\27(Bb\27[m\n\27)0c\27(B\27[0;1md\27#8\n") })
+    assert.are.same({ "ab", "cd" }, texts(parts))
+  end)
+
   it("picks markdown, then an image, then text/plain, then a placeholder", function()
     local function data(d)
       return { output_type = "display_data", metadata = {}, data = d }
