@@ -6,6 +6,7 @@ import copy
 import http.client
 import json
 import os
+import queue
 import re
 import signal
 import socket
@@ -871,6 +872,86 @@ class TestLiveOutputs(unittest.TestCase):
         self.assertEqual(len(reported), 3)
         self.assertEqual(reported[-1]["outputs"], self.session.cells[0]["outputs"])
         self.assertTrue(reported[-1]["outputs"][0]["text"].endswith("x\ny\nz\n"))
+
+
+class TestExecuteReply(unittest.TestCase):
+    """The kernel's execute_reply says whether a finished request ran."""
+
+    def setUp(self):
+        self.events: list[dict] = []
+        self.session = server.NotebookSession(emit_fn=lambda e: self.events.append(copy.deepcopy(e)))
+        old = {"output_type": "stream", "name": "stdout", "text": "old\n"}
+        self.session.cmd_render(
+            {"cells": [{"cell_type": "code", "source": "x = 1", "execution_count": 7, "outputs": [old]}]}
+        )
+        self.replies: list[dict] = []
+        self.kc = mock.Mock()
+        self.kc.get_shell_msg.side_effect = self._shell_msg
+        self.session._kc = self.kc
+
+    def tearDown(self):
+        self.session._kc = None
+        self.session.close()
+
+    def _shell_msg(self, timeout: float) -> dict:
+        self.assertEqual(timeout, 0)
+        if not self.replies:
+            raise queue.Empty
+        return self.replies.pop(0)
+
+    def _reply(self, parent: str, status: str, **content):
+        content["status"] = status
+        self.replies.append(
+            {"msg_type": "execute_reply", "parent_header": {"msg_id": parent}, "content": content}
+        )
+
+    def _run(self, parent: str, *msgs: tuple[str, dict], interrupted: bool = False) -> dict:
+        self.session._running_msgs[parent] = {
+            "index": 0, "code_hash": "h", "start_time": 0.0, "interrupted": interrupted,
+        }
+        busy, idle = ("status", {"execution_state": "busy"}), ("status", {"execution_state": "idle"})
+        for msg_type, content in (busy, *msgs, idle):
+            msg = {"parent_header": {"msg_id": parent}, "msg_type": msg_type, "content": content}
+            self.session._await_execute_reply(self.kc, msg)
+            self.session._handle_iopub_msg(msg)
+        return [e for e in self.events if e.get("type") == "cell_status"][-1]
+
+    def test_silent_cell_on_a_kernel_without_execute_input_ran(self):
+        self.replies.append({"msg_type": "kernel_info_reply", "parent_header": {}, "content": {}})
+        self._reply("p", "ok", execution_count=3)
+        status = self._run("p")
+        self.assertNotIn("aborted", status)
+        self.assertEqual(status["execution_count"], 3)
+        self.assertEqual(self.session.cells[0]["outputs"], [])
+        self.assertEqual(self.session.exec_state[0]["execution_count"], 3)
+
+    def test_cell_that_catches_the_interrupt_ran(self):
+        self._reply("p", "ok", execution_count=8)
+        caught = ("stream", {"name": "stdout", "text": "caught\n"})
+        status = self._run("p", ("execute_input", {"execution_count": 8}), caught, interrupted=True)
+        self.assertNotIn("aborted", status)
+        self.assertEqual((status["execution_count"], status["has_error"]), (8, False))
+
+    def test_aborted_reply_leaves_the_cell_as_it_was(self):
+        self._reply("p", "aborted")
+        status = self._run("p")
+        self.assertTrue(status["aborted"])
+        self.assertEqual(status["execution_count"], 7)
+        self.assertEqual(self.session.cells[0]["outputs"][0]["text"], "old\n")
+
+    def test_reply_to_a_queued_run_is_kept_for_its_own_idle(self):
+        self.session._running_msgs["q"] = {"index": 0, "code_hash": "h", "start_time": 0.0}
+        self._reply("p", "error", execution_count=8)
+        self._reply("q", "aborted")
+        failed = self._run("p", ("execute_input", {"execution_count": 8}))
+        self.assertTrue(failed["has_error"])
+        self.assertEqual(self.session._running_msgs["q"]["reply"], {"status": "aborted"})
+
+    def test_without_a_reply_an_interrupted_run_with_no_error_did_not_run(self):
+        with mock.patch.object(server, "EXECUTE_REPLY_WAIT", 0.05):
+            status = self._run("p", ("execute_input", {"execution_count": 8}), interrupted=True)
+        self.assertTrue(status["aborted"])
+        self.assertIsNone(status["execution_count"])
 
 
 class TestInputRequest(unittest.TestCase):

@@ -38,6 +38,10 @@ def _write_hung_kernelspec(root: str, pidfile: str) -> None:
         json.dump(spec, fh)
 
 
+def _code(source: str = "", outputs: tuple = (), count: int | None = None) -> dict:
+    return {"cell_type": "code", "source": source, "execution_count": count, "outputs": list(outputs)}
+
+
 def _has_ipykernel() -> bool:
     try:
         import ipykernel  # noqa: F401
@@ -55,15 +59,21 @@ def _has_ipykernel() -> bool:
 class TestRealKernelE2E(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
+        self._start_server()
+
+    def _start_server(self):
         server_py = os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server.py"
         )
+        # Kernels a test writes into its tmpdir come first.
+        jupyter_path = os.pathsep.join(filter(None, [self.tmpdir.name, os.environ.get("JUPYTER_PATH")]))
         self.proc = subprocess.Popen(
             [sys.executable, "-u", server_py],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=dict(os.environ, JUPYTER_PATH=jupyter_path),
         )
         self.req_id = 0
         self.events: list[dict] = []
@@ -71,6 +81,12 @@ class TestRealKernelE2E(unittest.TestCase):
         self.assertEqual(ready["type"], "ready")
 
     def tearDown(self):
+        try:
+            self._stop_server()
+        finally:
+            self.tmpdir.cleanup()
+
+    def _stop_server(self):
         try:
             if self.proc.stdin and not self.proc.stdin.closed:
                 self.proc.stdin.close()
@@ -82,7 +98,16 @@ class TestRealKernelE2E(unittest.TestCase):
                 self.proc.stdout.close()
             if self.proc.stderr:
                 self.proc.stderr.close()
-            self.tmpdir.cleanup()
+
+    def _render_cells(self, *cells: dict, kernel: str | None = None) -> None:
+        kernel_name = kernel or os.environ.get("IPYNB_PEEK_E2E_KERNEL", "python3")
+        nb = {
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": {"kernelspec": {"name": kernel_name}},
+            "cells": list(cells),
+        }
+        self.assertTrue(self._send("render", notebook=json.dumps(nb), dir=self.tmpdir.name)["ok"])
 
     def _send(self, cmd: str, **fields) -> dict:
         self.req_id += 1
@@ -373,6 +398,76 @@ class TestRealKernelE2E(unittest.TestCase):
         self.assertEqual(outputs["outputs"], ran_outputs["outputs"])
         stale = self._send("dag_query", kind="deps", index=1)["stale"]
         self.assertTrue(stale)
+
+    def test_interrupt_aborts_the_cells_queued_behind_the_running_one(self):
+        old = [{"output_type": "stream", "name": "stdout", "text": "old\n"}]
+        self._render_cells(_code(), _code("print(1)", old, 5), _code("print(2)", old, 6))
+        self.assertTrue(self._send("execute", index=0, code="import time\ntime.sleep(3)")["ok"])
+        for idx in (1, 2):
+            self.assertTrue(self._send("execute", index=idx, code=f"print({idx})")["ok"])
+        time.sleep(0.8)
+        self.assertTrue(self._send("interrupt")["ok"])
+        failed, _ = self._wait_cell_idle(0)
+        self.assertTrue(failed["has_error"])
+        for idx, count in ((1, 5), (2, 6)):
+            aborted, outputs = self._wait_cell_idle(idx)
+            self.assertTrue(aborted.get("aborted"))
+            self.assertEqual(aborted["execution_count"], count)
+            assert outputs is not None
+            self.assertEqual(outputs["outputs"], old)
+
+    def test_interrupt_during_the_first_start_never_reads_as_run(self):
+        code = "import time\ntime.sleep(1)\nprint('ran0')"
+        for attempt in range(10):
+            if attempt:
+                self._stop_server()
+                self._start_server()
+            self._render_cells(_code(code))
+            self.assertTrue(self._send("execute", index=0, code=code)["ok"])
+            self._send("interrupt")
+            done, outputs = self._wait_cell_idle(0)
+            text = "".join(o.get("text", "") for o in (outputs or {}).get("outputs", []))
+            if done.get("aborted"):
+                self.assertIsNone(done["execution_count"], attempt)
+            elif not done["has_error"]:
+                self.assertIn("ran0", text, attempt)
+
+    def test_silent_cell_reads_as_run_on_a_kernel_without_execute_input(self):
+        spec_dir = os.path.join(self.tmpdir.name, "kernels", "noinput")
+        os.makedirs(spec_dir)
+        code = (
+            "from ipykernel.ipkernel import IPythonKernel\n"
+            "from ipykernel.kernelapp import IPKernelApp\n"
+            "class NoInput(IPythonKernel):\n"
+            "    def _publish_execute_input(self, *args):\n"
+            "        pass\n"
+            "IPKernelApp.launch_instance(kernel_class=NoInput)"
+        )
+        spec = {"argv": [sys.executable, "-c", code, "-f", "{connection_file}"], "display_name": "noinput"}
+        with open(os.path.join(spec_dir, "kernel.json"), "w") as fh:
+            json.dump(spec, fh)
+        old = [{"output_type": "stream", "name": "stdout", "text": "old\n"}]
+        self._render_cells(_code("x = 1", old, 7), kernel="noinput")
+        self.assertTrue(self._send("execute", index=0, code="x = 1")["ok"])
+        done, outputs = self._wait_cell_idle(0)
+        self.assertNotIn("aborted", done)
+        self.assertEqual(done["execution_count"], 1)
+        assert outputs is not None
+        self.assertEqual(outputs["outputs"], [])
+
+    def test_cell_that_catches_the_interrupt_reads_as_run(self):
+        self._render_cells(_code())
+        self.assertTrue(self._send("execute", index=0, code="1")["ok"])
+        self._wait_cell_idle(0)
+        code = "import time\ntry:\n    time.sleep(5)\nexcept KeyboardInterrupt:\n    print('caught')"
+        self.assertTrue(self._send("execute", index=0, code=code)["ok"])
+        time.sleep(0.8)
+        self.assertTrue(self._send("interrupt")["ok"])
+        done, outputs = self._wait_cell_idle(0)
+        self.assertNotIn("aborted", done)
+        self.assertEqual((done["execution_count"], done["has_error"]), (2, False))
+        assert outputs is not None
+        self.assertEqual(outputs["outputs"][0]["text"], "caught\n")
 
     def test_restart_mid_run_leaves_a_new_idle_kernel(self):
         kernel_name = os.environ.get("IPYNB_PEEK_E2E_KERNEL", "python3")
