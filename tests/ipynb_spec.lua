@@ -604,3 +604,54 @@ describe("ipynb files that cannot be read as notebooks", function()
     end
   end)
 end)
+
+describe("ipynb writes to a file other than the buffer's own", function()
+  local dir, own, bufnr, original
+
+  local function read(path)
+    return table.concat(vim.fn.readfile(path, "b"), "\n")
+  end
+
+  before_each(function()
+    ipynb.setup_autocmds()
+    dir = vim.fn.tempname()
+    vim.fn.mkdir(dir, "p")
+    own = dir .. "/a.ipynb"
+    original = ipynb.encode_notebook({
+      cells = {
+        { id = "c0", cell_type = "code", metadata = vim.empty_dict(), outputs = {}, source = { "a = 1" } },
+      },
+    })
+    vim.fn.writefile(vim.split(original, "\n", { plain = true }), own, "b")
+    vim.cmd("edit " .. vim.fn.fnameescape(own))
+    bufnr = vim.api.nvim_get_current_buf()
+    vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "b = 2" })
+  end)
+
+  after_each(function()
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+    vim.fn.delete(dir, "rf")
+  end)
+
+  it("leaves the buffer modified and its state alone after :w other.ipynb", function()
+    local state = vim.b[bufnr].ipynb_state
+    vim.cmd("write " .. vim.fn.fnameescape(dir .. "/other.ipynb"))
+    assert.is_truthy(read(dir .. "/other.ipynb"):find("b = 2", 1, true))
+    assert.are.equal(original, read(own))
+    assert.is_true(vim.bo[bufnr].modified)
+    assert.are.same(state, vim.b[bufnr].ipynb_state)
+  end)
+
+  it("treats :saveas and :file followed by :w as saving the buffer's own file", function()
+    vim.cmd("saveas " .. vim.fn.fnameescape(dir .. "/b.ipynb"))
+    assert.is_false(vim.bo[bufnr].modified)
+    assert.is_truthy(read(dir .. "/b.ipynb"):find("b = 2", 1, true))
+
+    vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "c = 3" })
+    vim.cmd("file " .. vim.fn.fnameescape(dir .. "/c.ipynb"))
+    vim.cmd("write")
+    assert.is_false(vim.bo[bufnr].modified)
+    assert.is_truthy(read(dir .. "/c.ipynb"):find("c = 3", 1, true))
+    assert.are.equal(original, read(own))
+  end)
+end)
