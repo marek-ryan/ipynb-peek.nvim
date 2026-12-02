@@ -56,6 +56,9 @@ local function scan_target(parsed, line, direction, predicate)
       end
     end
   else
+    if current == nil and parsed[1] and line < parsed[1].start_line then
+      return nil
+    end
     for index = (current or #parsed) - 1, 0, -1 do
       if predicate(index) then
         return parsed[index + 1].start_line
