@@ -307,7 +307,8 @@ describe("ipynb output reports after cell edits", function()
       { output_type = "stream", name = "stdout", text = text },
     })
     local stored = vim.b[bufnr].ipynb_state.cells
-    local count = #require("ipynb-peek.cells").parse(bufnr)
+    local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+    local count = #ipynb.saved_cells(lines, require("ipynb-peek.cells").parse(bufnr))
     assert.are.equal(count, #stored)
     for i = 1, count do
       assert.are.equal("table", type(stored[i]))
@@ -557,6 +558,35 @@ describe("ipynb output reports after cell edits", function()
     assert_cells(save(), expected)
     ipynb.read_buffer(bufnr, path)
     assert.are.same({ "# %%", "import os", "", "# %%", "a = 1" }, vim.api.nvim_buf_get_lines(bufnr, 0, 5, false))
+  end)
+
+  it("shows the outputs a save keeps when text sits above the first marker", function()
+    local function failed(id, source, ec)
+      local cell = code(id, source, ec)
+      cell.outputs = { { output_type = "error", ename = "E", evalue = id, traceback = {} } }
+      return cell
+    end
+    original = ipynb.encode_notebook({
+      nbformat = 4,
+      nbformat_minor = 5,
+      metadata = vim.empty_dict(),
+      cells = { failed("c0", "a = 1", 1), md("m0", "# Title"), failed("c1", "b = 2", 2) },
+    })
+    vim.fn.writefile(vim.split(original, "\n", { plain = true }), path, "b")
+    vim.api.nvim_buf_set_name(bufnr, path)
+    ipynb.read_buffer(bufnr, path)
+    vim.api.nvim_buf_set_lines(bufnr, 7, 8, false, { "print(total)" })
+    vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { "zz = load()" })
+    vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "import os" })
+    local shown = require("ipynb-peek.output").error_cells(bufnr)
+    local saved = vim.json.decode(ipynb.buffer_to_json(bufnr)).cells
+    assert.are.equal(4, #saved)
+    for i = 0, 2 do
+      local outputs = saved[i + 2].outputs or {}
+      assert.are.equal(#outputs > 0, shown(i), "cell " .. (i + 1))
+    end
+    assert.is_false(shown(0))
+    assert.is_true(shown(2))
   end)
 
   it("adds nothing for blank rows above the first marker", function()
