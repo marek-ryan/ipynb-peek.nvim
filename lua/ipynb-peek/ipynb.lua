@@ -313,6 +313,26 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
     return lo > 0 and anchor[lo] + 1 or 1, last
   end
 
+  --- With the cell count unchanged, the stored entry between the ones the
+  --- cells above and below buffer cell i match, whatever its text, so a cell
+  --- emptied above an empty one does not take that one's entry.
+  local function between_neighbors(i)
+    local k, below = anchor[i - 1], parsed[i + 1]
+    if #parsed ~= positional or not k or not below or k + 2 > positional or used_prev[k + 1] then
+      return nil
+    end
+    local own, next_prev = prev_cells[k + 1], prev_cells[k + 2]
+    if own.cell_type ~= parsed[i].cell_type or next_prev.cell_type ~= below.cell_type then
+      return nil
+    end
+    if
+      anchor[i + 1] == k + 2
+      or (not matched[i + 1] and not used_prev[k + 2] and next_prev.source == sources[i + 1])
+    then
+      return k + 1
+    end
+  end
+
   for i, cell in ipairs(parsed) do
     local prev = i <= positional and prev_cells[i] or nil
     if prev and prev.cell_type == cell.cell_type and prev.source == sources[i] then
@@ -328,7 +348,8 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
   for i, cell in ipairs(parsed) do
     if not matched[i] then
       local first, last = between_anchors(i)
-      local j = find_exact_unused(prev_cells, used_prev, cell.cell_type, sources[i], first, last)
+      local j = between_neighbors(i)
+        or find_exact_unused(prev_cells, used_prev, cell.cell_type, sources[i], first, last)
         or find_exact_unused(prev_cells, used_prev, cell.cell_type, sources[i], 1, #prev_cells)
       if j then
         matched[i] = prev_cells[j]

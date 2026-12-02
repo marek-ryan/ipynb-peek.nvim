@@ -910,3 +910,31 @@ describe("ipynb cell metadata the marker shows", function()
     assert.are.same({ other = 1 }, saved[2].metadata)
   end)
 end)
+
+describe("ipynb matching with an emptied cell above an empty one", function()
+  it("keeps the emptied cell's id and output off the empty cell below it", function()
+    local function code(id, source, ec, text)
+      local outs = text and { { output_type = "stream", name = "stdout", text = { text } } } or {}
+      return { id = id, cell_type = "code", metadata = vim.empty_dict(), execution_count = ec, outputs = outs, source = { source } }
+    end
+    local _, state = ipynb.to_lines({
+      cells = {
+        code("A", "a = 1", 1, "out-A\n"),
+        { id = "M", cell_type = "markdown", metadata = vim.empty_dict(), source = { "Middle notes." } },
+        code("C", 'print("out-C")', 3, "out-C\n"),
+        code("E", "", 4),
+        code("D", 'print("out-D")', 5, "out-D\n"),
+      },
+    })
+    -- A moved to the end, then C's only code row deleted
+    local lines = { "# %% [markdown]", "# Middle notes.", "", "# %%", "", "# %%", "", "# %%", 'print("out-D")', "# %%", "a = 1" }
+    local saved = ipynb.from_lines(lines, state).cells
+    assert.are.same({ "M", "C", "E", "D", "A" }, vim.tbl_map(function(c)
+      return c.id
+    end, saved))
+    assert.are.equal(3, saved[2].execution_count)
+    assert.are.equal("out-C\n", table.concat(saved[2].outputs[1].text))
+    assert.are.equal(4, saved[3].execution_count)
+    assert.are.same({}, saved[3].outputs)
+  end)
+end)
