@@ -19,6 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import render
 import server
 
 
@@ -484,6 +485,31 @@ class TestLiveOutputs(unittest.TestCase):
         self._iopub("p", "execute_input", execution_count=1)
         self._iopub("p", "status", execution_state="idle")
         self.assertLess(self.session.cells[0]["duration_ms"], 1000)
+
+    def test_stream_stores_what_a_terminal_shows(self):
+        self._start("m1", 0, 1)
+        for i in range(2000):
+            self._print("m1", f"\r{i:5d}/2000")
+        self._print("m1", " done\n")
+        self.assertEqual(self.session.cells[0]["outputs"][0]["text"], " 1999/2000 done\n")
+
+        raw = "a\r\nloading 10%\rloading 100%\nab\bc 1\r 2\nlast\rpar"
+        shown = "a\nloading 100%\n 2 1\npart\rpar"
+        for cut in range(len(raw) + 1):
+            for cut2 in range(cut, len(raw) + 1):
+                text = ""
+                for chunk in (raw[:cut], raw[cut:cut2], raw[cut2:]):
+                    text = server._append_stream(text, chunk)
+                self.assertEqual(text, shown, (cut, cut2))
+        self.assertEqual(server._append_stream("x\n", "y\tz"), "x\ny\tz")
+        colored = "".join(f"\r\x1b[32m{p:3d}%\x1b[0m" for p in range(0, 101, 10))
+        self.assertEqual(server._append_stream("", colored + "\n"), "\x1b[32m100%\x1b[0m\n")
+        self.assertEqual(
+            server._append_stream("", "\x1b[1mlong frame\x1b[0m\r\x1b[1mshort\x1b[0m\n"),
+            "\x1b[1mshort\x1b[0m\n",
+        )
+        # the preview still shows the frame being written
+        self.assertEqual(render.apply_carriage_returns(shown).split("\n")[-1], "par")
 
     def test_aborted_request_leaves_the_cell_as_it_was(self):
         session = self.session

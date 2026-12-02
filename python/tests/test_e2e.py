@@ -261,6 +261,21 @@ class TestRealKernelE2E(unittest.TestCase):
         assert final is not None
         self.assertEqual(final["outputs"][0]["text"], "".join(f"{i}\n" for i in range(20)))
 
+    def test_progress_output_is_stored_as_shown(self):
+        kernel_name = os.environ.get("IPYNB_PEEK_E2E_KERNEL", "python3")
+        code = "for i in range(2000):\n    print(f'\\r{i:5d}/2000', end='', flush=True)\nprint(' done')"
+        nb = {
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": {"kernelspec": {"name": kernel_name}},
+            "cells": [{"cell_type": "code", "source": code, "execution_count": None, "outputs": []}],
+        }
+        self.assertTrue(self._send("render", notebook=json.dumps(nb), dir=self.tmpdir.name)["ok"])
+        self.assertTrue(self._send("execute", index=0, code=code)["ok"])
+        _, final = self._wait_cell_idle(0)
+        assert final is not None
+        self.assertEqual(final["outputs"][0]["text"], " 1999/2000 done\n")
+
     def test_request_aborted_behind_an_error_leaves_its_cell_alone(self):
         kernel_name = os.environ.get("IPYNB_PEEK_E2E_KERNEL", "python3")
         nb = {
