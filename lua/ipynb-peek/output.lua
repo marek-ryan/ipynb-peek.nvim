@@ -1270,10 +1270,15 @@ function M.open(bufnr, row)
   if is_markdown then
     vim.bo[buf].filetype = "markdown"
   end
-  local height = math.max(3, math.min(#text, math.floor(vim.o.lines / 2)))
-  local win = vim.api.nvim_open_win(buf, true, { split = "below", win = 0, height = height })
+  local cap = math.floor(vim.o.lines / 2)
+  local win = vim.api.nvim_open_win(buf, true, { split = "below", win = 0, height = math.max(3, cap) })
   for option, value in pairs(READING_OPTIONS) do
     vim.api.nvim_set_option_value(option, value, { scope = "local", win = win })
+  end
+  -- sized by the rows the text wraps to; past the cap there is nothing to measure
+  if #text < cap then
+    local rows = vim.api.nvim_win_text_height(win, {}).all
+    vim.api.nvim_win_set_height(win, math.max(3, math.min(rows, cap)))
   end
   vim.keymap.set("n", "q", "<cmd>close<cr>", { buffer = buf, nowait = true, desc = "Close output" })
   return buf

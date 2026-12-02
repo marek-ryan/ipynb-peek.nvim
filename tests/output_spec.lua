@@ -785,6 +785,27 @@ describe("output blocks in notebook buffers", function()
     assert.are.equal("markdown", vim.bo[scratch].filetype)
     vim.cmd("close")
   end)
+
+  it("sizes the full output split by the rows its text wraps to", function()
+    local cap = math.floor(vim.o.lines / 2)
+    nb_cells[2].outputs = { stream(string.rep("abcdefghij", 2000)) }
+    nb_cells[4].outputs = { stream(string.rep("word ", 40) .. "\nend\n") }
+    local bufnr = open_notebook(nb_cells)
+    output.open(bufnr, 5)
+    assert.are.equal(cap, vim.api.nvim_win_get_height(0))
+    vim.cmd("close")
+
+    output.open(bufnr, 13)
+    local rows = vim.api.nvim_win_text_height(0, {}).all
+    assert.is_true(rows > 3 and rows < cap)
+    assert.are.equal(rows, vim.api.nvim_win_get_height(0))
+    vim.cmd("close")
+
+    nb_cells[4].outputs = { stream("short\n") }
+    output.open(open_notebook(nb_cells), 13)
+    assert.are.equal(3, vim.api.nvim_win_get_height(0))
+    vim.cmd("close")
+  end)
 end)
 
 describe("output.virt_lines with inline images", function()
