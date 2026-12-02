@@ -702,19 +702,42 @@ local function match(bufnr, stored)
   return parsed, lines, require("ipynb-peek.ipynb").match_cells(stored, parsed, sources), sources
 end
 
---- End of the cell's last non-blank line, or of its marker when the body is
---- blank. The mark keeps left gravity there, so typing at the end of the cell
---- leaves it in place until the redraw.
-local function anchor(lines, cell)
-  for row = cell.end_line, cell.start_line + 1, -1 do
-    if lines[row]:find("%S") then
-      return row - 1, #lines[row]
-    end
-  end
-  return cell.start_line - 1, #lines[cell.start_line]
+--- End of the row the cell's code ends on, the row being typed included
+--- ({hold}, see cells.code_end). The mark has right gravity there: text typed
+--- at that end or put in place of the row's text keeps it at the line end, and
+--- at one spot its lines come after those of a left gravity mark, such as the
+--- bottom edge of a frame drawn around the cell.
+local function anchor(lines, cell, hold)
+  local row = cells.code_end(lines, cell, hold)
+  return row - 1, #lines[row]
 end
 
-local function draw(bufnr)
+--- The row cells.held_row gives when it moves where its cell's code ends,
+--- else nil: a blank row amid the code holds nothing.
+local function held(bufnr, insert)
+  local row = cells.held_row(bufnr, insert)
+  if not row then
+    return nil
+  end
+  local parsed, lines = cells.snapshot(bufnr)
+  local _, cell = cells.cell_index_at(parsed, row)
+  return cell and cells.code_end(lines, cell) < row and row or nil
+end
+
+local function kind(line)
+  if not line then
+    return nil
+  end
+  if cells.is_marker(line) then
+    return "marker"
+  end
+  return line:find("%S") and "text" or "blank"
+end
+
+--- With {now}, a draw from an edit that can move where a cell's code ends: it
+--- keeps the last width, as the window reports no text offset right after the
+--- line count changed. {insert} goes to cells.held_row.
+local function draw(bufnr, insert, now)
   local state = buffers[bufnr]
   if not (state and state.cells and vim.api.nvim_buf_is_loaded(bufnr)) then
     return
@@ -724,9 +747,11 @@ local function draw(bufnr)
   if vim.v.exiting ~= vim.NIL then
     return
   end
-  local width = text_width(bufnr, state.width)
+  local width = now and state.width or text_width(bufnr, state.width)
   state.width = width
+  local hold = held(bufnr, insert)
   local parsed, lines, matched = match(bufnr, state)
+  state.hold, state.lines, state.tick = hold, lines, vim.api.nvim_buf_get_changedtick(bufnr)
   local sess = session.get(bufnr)
   local running = sess ~= nil and sess:is_active()
   local inline = opts.images == "inline"
@@ -737,7 +762,7 @@ local function draw(bufnr)
     if entry and cell.cell_type == "code" and #entry.parts > 0 then
       local follow = running and sess.runtime:is_busy(i - 1)
       local moved = header and entry.index ~= i
-      local row, col = anchor(lines, cell)
+      local row, col = anchor(lines, cell, hold)
       local edge = edge_at(bufnr, i, row + 1)
       if
         entry.width ~= width
@@ -788,11 +813,7 @@ local function draw(bufnr)
     local entry, row, col = item.entry, item.row, item.col
     local at = vim.api.nvim_buf_get_extmark_by_id(bufnr, ns, entry.id, {})
     if entry.dirty or at[1] ~= row or at[2] ~= col then
-      vim.api.nvim_buf_set_extmark(bufnr, ns, row, col, {
-        id = entry.id,
-        virt_lines = entry.virt,
-        right_gravity = false,
-      })
+      vim.api.nvim_buf_set_extmark(bufnr, ns, row, col, { id = entry.id, virt_lines = entry.virt })
       entry.dirty = false
     end
     live[entry.id] = true
@@ -803,6 +824,22 @@ local function draw(bufnr)
     end
   end
   image.release(bufnr, used)
+end
+
+--- Whether where a cell's code ends may have moved since the last draw: the
+--- line count, the held row or the kind of the cursor row (marker, text or
+--- blank) changed. Typing within a row of text changes none of them.
+local function moved(bufnr, insert)
+  local state = buffers[bufnr]
+  local drawn = state.lines or {}
+  if vim.api.nvim_buf_line_count(bufnr) ~= #drawn or held(bufnr, insert) ~= state.hold then
+    return true
+  end
+  if bufnr ~= vim.api.nvim_get_current_buf() then
+    return false
+  end
+  local row = vim.api.nvim_win_get_cursor(0)[1]
+  return kind(vim.api.nvim_buf_get_lines(bufnr, row - 1, row, false)[1]) ~= kind(drawn[row])
 end
 
 local function schedule(bufnr)
@@ -899,11 +936,58 @@ local function enable(bufnr, nb_state)
   state.detached = new_entries(nb_state.detached)
   vim.api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
   vim.api.nvim_clear_autocmds({ group = group, buffer = bufnr })
-  vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
+  -- Edits that can move where a cell's code ends place the blocks at once: any
+  -- Normal mode change, which is one command, and in Insert mode the ones
+  -- moved() sees. The debounced draw after every change stays the full pass.
+  vim.api.nvim_create_autocmd("TextChanged", {
     group = group,
     buffer = bufnr,
     callback = function()
+      -- after Ctrl-C it arrives before ModeChanged, with the hold still set
+      if vim.api.nvim_buf_get_changedtick(bufnr) ~= state.tick or held(bufnr) ~= state.hold then
+        draw(bufnr, nil, true)
+      end
       schedule(bufnr)
+    end,
+  })
+  vim.api.nvim_create_autocmd("TextChangedI", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      if moved(bufnr, true) then
+        draw(bufnr, true, true)
+      end
+      schedule(bufnr)
+    end,
+  })
+  vim.api.nvim_create_autocmd({ "InsertEnter", "CursorMovedI" }, {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      if moved(bufnr, true) then
+        draw(bufnr, true, true)
+      end
+    end,
+  })
+  -- Ctrl-C leaves Insert mode without InsertLeave, so the mode change itself
+  -- ends the hold; it fires while this buffer is current, before InsertLeave.
+  vim.api.nvim_create_autocmd("ModeChanged", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      if held(bufnr) ~= state.hold then
+        draw(bufnr, nil, true)
+      end
+    end,
+  })
+  -- Insert mode goes on in the window or buffer switched to.
+  vim.api.nvim_create_autocmd("BufLeave", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      if state.hold then
+        draw(bufnr, false, true)
+      end
     end,
   })
   vim.api.nvim_create_autocmd("BufWinEnter", {
@@ -924,6 +1008,7 @@ local function disable(bufnr)
   state.cells = nil
   state.detached = nil
   state.shown = nil
+  state.lines = nil
   image.release(bufnr)
   if vim.api.nvim_buf_is_valid(bufnr) then
     vim.api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
@@ -998,11 +1083,7 @@ function M.restyle(bufnr)
         stale = true
       elseif edge and not vim.deep_equal(edge[2], entry.edge[2]) then
         recolor(entry, edge)
-        vim.api.nvim_buf_set_extmark(bufnr, ns, at[1], at[2], {
-          id = entry.id,
-          virt_lines = entry.virt,
-          right_gravity = false,
-        })
+        vim.api.nvim_buf_set_extmark(bufnr, ns, at[1], at[2], { id = entry.id, virt_lines = entry.virt })
       end
     end
   end

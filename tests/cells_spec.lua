@@ -184,6 +184,79 @@ describe("cells.line_in_cell", function()
   end)
 end)
 
+describe("cells.code_end", function()
+  local lines = { "# %%", "x = 1", "  ", "", "# %%", "", "", "# %%" }
+  local parsed = cells.parse_lines(lines)
+
+  it("ends on the last body row with text, or the last row of a blank body", function()
+    assert.are.equal(2, cells.code_end(lines, parsed[1]))
+    assert.are.equal(7, cells.code_end(lines, parsed[2]))
+    assert.are.equal(8, cells.code_end(lines, parsed[3]))
+  end)
+
+  it("ends on a hold row below the code inside the cell", function()
+    assert.are.equal(3, cells.code_end(lines, parsed[1], 3))
+    assert.are.equal(4, cells.code_end(lines, parsed[1], 4))
+    for _, hold in ipairs({ 1, 2, 5 }) do
+      assert.are.equal(2, cells.code_end(lines, parsed[1], hold))
+    end
+    assert.are.equal(7, cells.code_end(lines, parsed[2], 6))
+  end)
+end)
+
+describe("cells.held_row", function()
+  local real_get_mode = vim.api.nvim_get_mode
+
+  after_each(function()
+    vim.api.nvim_get_mode = real_get_mode
+  end)
+
+  it("is the blank cursor row of the current buffer while Insert mode is on", function()
+    local bufnr = make_buffer({ "# %%", "x = 1", "", "  " })
+    local other = make_buffer({ "# %%" })
+    vim.api.nvim_set_current_buf(bufnr)
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    assert.is_nil(cells.held_row(bufnr))
+    assert.are.equal(3, cells.held_row(bufnr, true))
+    assert.is_nil(cells.held_row(bufnr, false))
+    assert.is_nil(cells.held_row(other, true))
+    vim.api.nvim_win_set_cursor(0, { 4, 1 })
+    assert.are.equal(4, cells.held_row(bufnr, true))
+    for _, row in ipairs({ 1, 2 }) do
+      vim.api.nvim_win_set_cursor(0, { row, 0 })
+      assert.is_nil(cells.held_row(bufnr, true), row)
+    end
+
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    local mode
+    vim.api.nvim_get_mode = function()
+      return { mode = mode, blocking = false }
+    end
+    for _, insert in ipairs({ "i", "ic", "ix", "R", "Rc", "Rv", "Rx", "niI", "niR", "niV" }) do
+      mode = insert
+      assert.are.equal(3, cells.held_row(bufnr), insert)
+    end
+    for _, other_mode in ipairs({ "n", "no", "nov", "v", "V", "s", "c", "t", "nt", "r" }) do
+      mode = other_mode
+      assert.is_nil(cells.held_row(bufnr), other_mode)
+    end
+    vim.api.nvim_buf_delete(other, { force = true })
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+  end)
+end)
+
+describe("cells.is_marker", function()
+  it("accepts the lines that start a cell", function()
+    for _, line in ipairs({ "# %%", "#%%", "# %% [markdown]", "# %%\t" }) do
+      assert.is_true(cells.is_marker(line), line)
+    end
+    for _, line in ipairs({ "# %", "# %%timeit", " # %%", "x = 1", "" }) do
+      assert.is_false(cells.is_marker(line), line)
+    end
+    assert.is_false(cells.is_marker(nil))
+  end)
+end)
+
 describe("cells.place_line", function()
   it("puts the line at the window height of the ratio, tail lines after the last anchor", function()
     local lines = { "# %%" }

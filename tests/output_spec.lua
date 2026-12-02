@@ -536,6 +536,22 @@ describe("output blocks in notebook buffers", function()
     assert.are.same({ [7] = { "│ a" }, [13] = { "│ z" } }, blocks(bufnr))
   end)
 
+  it("hangs the block of a cell with a blank body under the cell's last row", function()
+    local bufnr = open_notebook({
+      code_cell("c0", {}, { stream("a\n") }),
+      code_cell("c1", { "z" }, { stream("z\n") }),
+    })
+    assert.are.same({ "# %%", "", "# %%", "z" }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+    assert.are.same({ [1] = { "│ a" }, [3] = { "│ z" } }, blocks(bufnr))
+  end)
+
+  it("keeps a block at the line end when its row's text is replaced", function()
+    local bufnr = open_notebook(nb_cells)
+    vim.api.nvim_buf_set_text(bufnr, 12, 0, 12, 1, { "zip" })
+    local mark = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {})[2]
+    assert.are.same({ 12, 3 }, { mark[2], mark[3] })
+  end)
+
   it("keeps blocks with their cells when a cell is inserted or deleted above", function()
     local bufnr = open_notebook(nb_cells)
     vim.api.nvim_buf_set_lines(bufnr, 3, 3, false, { "# %%", "new = 0", "" })
@@ -1136,5 +1152,297 @@ describe("output block edge", function()
     assert.are.equal("│ ... 2 more lines:  │", row_text(virt[3]))
     -- without an edge the row keeps its whole text, as before
     assert.are.equal("│ ... 2 more lines: <leader>io", row_text(output.virt_lines(parts, 19, 3, "<leader>io")[3]))
+  end)
+end)
+
+-- Last in the file: these specs hand the spec coroutine back to the main loop
+-- after each key, so keys run one per idle cycle and fire the events a person
+-- typing gets. Keys fed as one string would merge those events.
+describe("output blocks while typing", function()
+  local image = require("ipynb-peek.image")
+  local real_backend, real_wrap, real_getwininfo = image.backend, output.wrap, vim.fn.getwininfo
+  local bufnr, seen
+
+  local function idle(ms)
+    local co = coroutine.running()
+    vim.defer_fn(function()
+      coroutine.resume(co)
+    end, ms or 150)
+    coroutine.yield()
+  end
+
+  local function press(...)
+    for _, key in ipairs({ ... }) do
+      seen = {}
+      vim.api.nvim_input(key)
+      idle()
+    end
+  end
+
+  --- 1-based row and column of the first output mark.
+  local function at()
+    local mark = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {})[1]
+    return mark and { mark[2] + 1, mark[3] }
+  end
+
+  --- What at() and {extra} gave at the last {event} of the last key, after
+  --- the plugin's own handlers ran.
+  local function at_event(event)
+    for i = #seen, 1, -1 do
+      if seen[i][1] == event then
+        return seen[i][2], seen[i][3]
+      end
+    end
+    error(event .. " did not fire", 2)
+  end
+
+  local function open(nb_cells, cursor, extra)
+    bufnr = open_notebook(nb_cells)
+    vim.api.nvim_win_set_cursor(0, cursor)
+    seen = {}
+    local group = vim.api.nvim_create_augroup("OutputSpecTyping", { clear = true })
+    local events = { "InsertEnter", "CursorMovedI", "TextChangedI", "InsertLeave", "ModeChanged", "TextChanged" }
+    for _, event in ipairs(events) do
+      vim.api.nvim_create_autocmd(event, {
+        group = group,
+        buffer = bufnr,
+        callback = function()
+          seen[#seen + 1] = { event, at(), extra and extra() }
+        end,
+      })
+    end
+  end
+
+  -- rows: 1 "# %%", 2 "x = 1", 3 "print(x)", 4 "", 5 "# %%", 6 "y = 2"
+  local function two_cells()
+    return {
+      code_cell("c1", { "x = 1\n", "print(x)" }, { stream("1\n") }),
+      code_cell("c2", { "y = 2" }, { stream("2\n") }),
+    }
+  end
+
+  local function rows(first, last)
+    return vim.api.nvim_buf_get_lines(bufnr, first - 1, last, false)
+  end
+
+  before_each(function()
+    output.setup({ enable = true, max_lines = 12 }, "x")
+  end)
+
+  after_each(function()
+    if vim.api.nvim_get_mode().mode ~= "n" then
+      press("<Esc>")
+    end
+    image.backend, output.wrap, vim.fn.getwininfo = real_backend, real_wrap, real_getwininfo
+    pcall(vim.api.nvim_del_augroup_by_name, "OutputSpecTyping")
+    output.setup({ enable = false, images = "placeholder" })
+    vim.cmd("silent! %bwipeout!")
+  end)
+
+  it("puts the row o opens under the last code row above the block at once", function()
+    open(two_cells(), { 3, 0 })
+    assert.are.same({ 3, 8 }, at())
+    press("o")
+    assert.are.same({ "print(x)", "", "" }, rows(3, 5))
+    assert.are.same({ 4, 0 }, at_event("InsertEnter"))
+    assert.are.same({ 4, 0 }, at_event("TextChangedI"))
+    assert.are.same({ "│ 1" }, blocks(bufnr)[3])
+  end)
+
+  it("leaves the block in place when the first character is typed", function()
+    open(two_cells(), { 3, 0 })
+    press("o", "a")
+    assert.are.same({ 4, 1 }, at_event("CursorMovedI"))
+    assert.are.same({ 4, 1 }, at_event("TextChangedI"))
+    idle(100)
+    assert.are.same({ 4, 1 }, at())
+  end)
+
+  it("lets its right gravity carry the block onto the row Enter splits off the last code row", function()
+    open(two_cells(), { 3, 0 })
+    press("A", "<CR>")
+    assert.are.same({ "print(x)", "", "" }, rows(3, 5))
+    assert.are.same({ 4, 0 }, at_event("CursorMovedI"))
+    assert.are.same({ 4, 0 }, at_event("TextChangedI"))
+  end)
+
+  it("drops a row left blank under the block again on leaving Insert mode", function()
+    open(two_cells(), { 3, 0 })
+    press("o")
+    assert.are.same({ 4, 0 }, at_event("TextChangedI"))
+    press("<Esc>")
+    assert.are.same({ "", "" }, rows(4, 5))
+    assert.are.same({ 3, 8 }, at_event("InsertLeave"))
+    idle(100)
+    assert.are.same({ 3, 8 }, at())
+  end)
+
+  it("pulls in the blank row after the code that i starts Insert mode on", function()
+    open(two_cells(), { 4, 0 })
+    press("i")
+    assert.are.same({ 4, 0 }, at_event("InsertEnter"))
+    assert.are.same({ 4, 0 }, at())
+    press("<Esc>")
+    assert.are.same({ 3, 8 }, at_event("InsertLeave"))
+  end)
+
+  it("drops the held row at once when Ctrl-C leaves Insert mode", function()
+    open(two_cells(), { 4, 0 })
+    press("i")
+    assert.are.same({ 4, 0 }, at())
+    press("<C-c>")
+    assert.are.equal("n", vim.api.nvim_get_mode().mode)
+    assert.are.same({ 3, 8 }, at_event("ModeChanged"))
+    -- no text changed, so no later draw would catch it
+    idle(100)
+    assert.are.same({ 3, 8 }, at())
+  end)
+
+  it("keeps the held row while a Ctrl-O command is pending", function()
+    open(two_cells(), { 4, 0 })
+    press("i", "<C-o>")
+    assert.are.equal("niI", vim.api.nvim_get_mode().mode)
+    assert.are.same({ 4, 0 }, at_event("ModeChanged"))
+    press("<Esc>")
+    assert.are.equal("i", vim.api.nvim_get_mode().mode)
+    assert.are.same({ 4, 0 }, at())
+  end)
+
+  it("drops the held row when Insert mode moves to another window", function()
+    open(two_cells(), { 4, 0 })
+    vim.cmd("vsplit")
+    vim.api.nvim_win_set_buf(0, vim.api.nvim_create_buf(false, true))
+    vim.cmd("wincmd p")
+    press("i")
+    assert.are.same({ 4, 0 }, at())
+    press("<Cmd>wincmd p<CR>")
+    assert.are.equal("i", vim.api.nvim_get_mode().mode)
+    assert.are_not.equal(bufnr, vim.api.nvim_get_current_buf())
+    assert.are.same({ 3, 8 }, at())
+    press("<Cmd>wincmd p<CR>")
+    assert.are.same({ 4, 0 }, at())
+    vim.cmd("only")
+  end)
+
+  it("keeps a whitespace-only row from autoindent above the block", function()
+    open({ code_cell("c1", { "for i in range(3):\n", "    y = i" }, { stream("0\n") }) }, { 3, 0 })
+    vim.bo[bufnr].autoindent = true
+    press("o")
+    local indent = rows(4, 4)[1]
+    assert.is_truthy(indent:match("^ +$"))
+    assert.are.same({ 4, #indent }, at_event("TextChangedI"))
+    press("z")
+    assert.are.same({ 4, #indent + 1 }, at_event("TextChangedI"))
+  end)
+
+  it("keeps the block of the last cell under the row o opens at the end of the buffer", function()
+    local function last_block()
+      local marks = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {})
+      return { marks[#marks][2] + 1, marks[#marks][3] }
+    end
+    open(two_cells(), { 6, 0 }, last_block)
+    assert.are.same({ 6, 5 }, last_block())
+    press("o")
+    assert.are.equal(7, vim.api.nvim_buf_line_count(bufnr))
+    assert.are.same({ 7, 0 }, select(2, at_event("TextChangedI")))
+    press("b")
+    assert.are.same({ 7, 1 }, select(2, at_event("TextChangedI")))
+  end)
+
+  it("moves the block up at once when x empties the last code row", function()
+    open({
+      code_cell("c1", { "x = 1\n", "z" }, { stream("1\n") }),
+      code_cell("c2", { "y = 2" }, { stream("2\n") }),
+    }, { 3, 0 })
+    assert.are.same({ 3, 1 }, at())
+    press("x")
+    assert.are.same({ "x = 1", "", "" }, rows(2, 4))
+    assert.are.same({ 2, 5 }, at_event("TextChanged"))
+  end)
+
+  it("moves the block up at once when the row typed under the code becomes a marker", function()
+    open(two_cells(), { 4, 0 })
+    press("i", "#", " ", "%")
+    assert.are.same({ 4, 3 }, at_event("TextChangedI"))
+    press("%")
+    assert.are.same({ "print(x)", "# %%", "# %%" }, rows(3, 5))
+    assert.are.same({ 3, 8 }, at_event("TextChangedI"))
+  end)
+
+  it("draws nothing while the cursor moves over code rows in Insert mode", function()
+    open(two_cells(), { 2, 0 })
+    press("i")
+    -- every draw reads back where each block is
+    local real_get = vim.api.nvim_buf_get_extmark_by_id
+    local reads = 0
+    vim.api.nvim_buf_get_extmark_by_id = function(...)
+      reads = reads + 1
+      return real_get(...)
+    end
+    local ok, err = pcall(press, "<Down>", "<End>", "<Up>")
+    vim.api.nvim_buf_get_extmark_by_id = real_get
+    assert(ok, err)
+    assert.are.same({ 2, 5 }, vim.api.nvim_win_get_cursor(0))
+    assert.are.equal(0, reads)
+  end)
+
+  it("keeps the row being typed in its cell for timer and kernel draws", function()
+    open(two_cells(), { 3, 0 })
+    press("o")
+    assert.are.same({ 4, 0 }, at_event("TextChangedI"))
+    vim.api.nvim_exec_autocmds("VimResized", {})
+    idle(100)
+    assert.are.equal("i", vim.api.nvim_get_mode().mode)
+    assert.are.same({ 4, 0 }, at())
+    ipynb.update_cell_outputs(bufnr, 0, 2, { stream("fresh\n") })
+    assert.are.same({ "│ fresh" }, blocks(bufnr)[3])
+  end)
+
+  it("places the block at once without reading the width or sending images", function()
+    local calls, wraps = {}, 0
+    local stub = {
+      cell_size = function()
+        return 10, 20
+      end,
+      transmit = function(id)
+        calls[#calls + 1] = { "transmit", id }
+      end,
+      delete = function(id)
+        calls[#calls + 1] = { "delete", id }
+      end,
+    }
+    image.backend = function()
+      return stub
+    end
+    output.wrap = function(...)
+      wraps = wraps + 1
+      return real_wrap(...)
+    end
+    output.setup({ images = "inline", image_lines = 4 })
+    local png = vim.base64.encode("\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\2\128\0\0\1\224\8\2\0\0\0\0")
+    local outputs = {
+      stream(string.rep("word ", 40) .. "\n"),
+      { output_type = "display_data", metadata = {}, data = { ["image/png"] = png, ["text/plain"] = "<Figure>" } },
+    }
+    open({ code_cell("c1", { "x = 1" }, outputs) }, { 2, 0 }, function()
+      return { wraps, #calls }
+    end)
+    assert.are.same({ { "transmit", calls[1][2] } }, calls)
+    -- a window that reports another text offset than the last draw used
+    vim.fn.getwininfo = function(...)
+      local info = real_getwininfo(...)
+      for _, win in ipairs(info) do
+        win.textoff = win.textoff + 10
+      end
+      return info
+    end
+    wraps = 0
+    press("o")
+    local pos, counts = at_event("TextChangedI")
+    assert.are.same({ 3, 0 }, pos)
+    assert.are.same({ 0, 1 }, counts)
+    -- the debounced draw does read it
+    idle(100)
+    assert.is_true(wraps > 0)
   end)
 end)
