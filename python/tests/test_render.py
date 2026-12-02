@@ -381,6 +381,9 @@ class TestRenderHelpers(unittest.TestCase):
         self.assertIsNotNone(match)
         js_bytes = len(match.group(1).encode("utf-8"))
         self.assertLess(js_bytes, 2048, f"Inline JS is {js_bytes} bytes (>= 2048)")
+        # an answer names the input request it was typed for
+        self.assertIn("R=d.request;", match.group(1))
+        self.assertIn('post({action:"stdin",value:si.value,request:R})', match.group(1))
 
 
 GRADIO_HTML = (

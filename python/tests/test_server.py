@@ -921,9 +921,14 @@ class TestInputRequest(unittest.TestCase):
 
     def test_answer_meant_for_an_earlier_request_is_dropped(self):
         self._ask("req-1")
-        self.assertTrue(self.session.handle_browser_action({"action": "stdin", "value": "Ada"})["ok"])
+        self.assertTrue(
+            self.session.handle_browser_action({"action": "stdin", "value": "Ada", "request": "req-1"})["ok"]
+        )
         self._ask("req-2")
         self.assertFalse(self.session.cmd_input({"value": "late", "request": "req-1"})["ok"])
+        # a late preview answer could otherwise become a getpass password
+        late = self.session.handle_browser_action({"action": "stdin", "value": "late"})
+        self.assertFalse(late["ok"])
         self.assertTrue(self.session.cmd_input({"value": "Bob", "request": "req-2"})["ok"])
         self.assertEqual([mock.call("Ada"), mock.call("Bob")], self.session._kc.input.call_args_list)
 

@@ -68,7 +68,7 @@ body.present .cell{border-color:transparent}
 const T={{TOKEN_JSON}},$=id=>document.getElementById(id),nb=$("notebook"),dot=$("conn-dot"),sf=$("stdin-form"),sp=$("stdin-prompt"),si=$("stdin-in"),C=i=>nb.querySelector(":scope>#cell-"+i);
 const q=encodeURIComponent(T),post=b=>fetch("/action?token="+q,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});
 const es=new EventSource("/events?token="+q),on=(n,f)=>es.addEventListener(n,f),J=e=>JSON.parse(e.data);
-let P,L;
+let P,L,R;
 const S=d=>{P=d||P;if(!P)return;const c=C(P.index);for(const e of nb.children)e.classList.toggle("active",e==c);if(!c)return;if(self.Y)return Y(d);if(P.ratio==null)return c.scrollIntoView({block:"nearest"});
 const h=nb.offsetTop,a=[...c.querySelectorAll("[data-l]")].filter(a=>a.dataset.l<=P.line&&a.offsetParent).pop()||c,y=a.getBoundingClientRect().top+Math.min(a.offsetHeight,24)/2-h-(innerHeight-h)*P.ratio;
 scrollTo({top:L=scrollY+y,behavior:y*y>1e6||matchMedia("(prefers-reduced-motion)").matches?"instant":"smooth"})};
@@ -76,12 +76,12 @@ es.onopen=es.onerror=e=>dot.classList.toggle("off",e.type<"o");
 on("full",e=>{nb.innerHTML=e.data;(scrollY-L)**2<4&&S()});
 on("cell",e=>{const d=J(e),el=C(d.index);if(el)el.outerHTML=d.html;});
 on("cursor",e=>S(J(e)));
-on("stdin",e=>{const d=J(e);sp.textContent=d.prompt||"Input:";si.type=d.password?"password":"text";si.value="";sf.className=d.done?"":"open";si.focus();});
+on("stdin",e=>{const d=J(e);R=d.request;sp.textContent=d.prompt||"Input:";si.type=d.password?"password":"text";si.value="";sf.className=d.done?"":"open";si.focus();});
 on("theme",e=>$("theme").textContent=e.data);
 on("print",()=>print());
-on("shutdown",()=>{es.close();dot&&dot.classList.add("off");});
-sf.addEventListener("submit",e=>{e.preventDefault();sf.classList.remove("open");post({action:"stdin",value:si.value});});
-nb.addEventListener("click",e=>{const b=e.target.closest("button[data-kind]");if(!b)return;const s=b.dataset;if(s.kind=="interrupt")return post({action:"interrupt"});post({action:"jump",kind:s.kind,cell:s.cell?+s.cell:null,exec_count:s.execCount?+s.execCount:null,own_index:s.ownIndex?+s.ownIndex:null,path:s.path||null,line:s.line?+s.line:1});});
+on("shutdown",()=>{es.close();dot.classList.add("off");});
+sf.onsubmit=e=>{e.preventDefault();sf.classList.remove("open");post({action:"stdin",value:si.value,request:R})};
+nb.onclick=e=>{const b=e.target.closest("button[data-kind]");if(!b)return;const s=b.dataset;if(s.kind=="interrupt")return post({action:"interrupt"});post({action:"jump",kind:s.kind,cell:s.cell?+s.cell:null,exec_count:s.execCount?+s.execCount:null,own_index:s.ownIndex?+s.ownIndex:null,path:s.path||null,line:s.line?+s.line:1})};
 $("present-btn").onclick=()=>document.body.classList.toggle("present");
 })();
 </script>

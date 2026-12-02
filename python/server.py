@@ -1322,7 +1322,7 @@ class NotebookSession:
     def cmd_input(self, msg: dict[str, Any]) -> dict[str, Any]:
         """Answers the open input request once, from Neovim or the preview.
 
-        An answer naming another request, or coming after the first, is dropped.
+        An answer naming another request or none, or coming after the first, is dropped.
         """
         value = msg.get("value")
         with self.lock:
@@ -1331,7 +1331,7 @@ class NotebookSession:
                 return {"ok": False, "error": "kernel is not running"}
             request = self._input_request
             named = msg.get("request")
-            if request is None or (named is not None and named != request["request"]):
+            if request is None or (request["request"] and named != request["request"]):
                 return {"ok": False, "error": "no input request is open"}
             self._close_input_request()
         try:
