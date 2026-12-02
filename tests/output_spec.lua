@@ -112,6 +112,11 @@ describe("output.format_outputs", function()
     assert.are.same({ "ab", "cd" }, texts(parts))
   end)
 
+  it("replays carriage returns and backspaces over wide characters by cell", function()
+    local parts = output.format_outputs({ stream("日本語\rab\n日本語\ra\n日本\bx\nab\b\b日\na日b\rxy\n") })
+    assert.are.same({ "ab本語", "a 本語", "日 x", "日", "xy b" }, texts(parts))
+  end)
+
   it("picks markdown, then an image, then text/plain, then a placeholder", function()
     local function data(d)
       return { output_type = "display_data", metadata = {}, data = d }

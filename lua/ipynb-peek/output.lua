@@ -103,7 +103,9 @@ end
 --- terminal would, so a progress bar shows only its last state.
 local function settle(line)
   if line:find("[\r\b\t]") then
-    local screen, col, last = {}, 0, 0
+    -- a wide character fills its first cell and leaves "" in the rest;
+    -- spans holds the first and last cell of the one covering a cell
+    local screen, spans, col, last = {}, {}, 0, 0
     for ch in line:gmatch(UTF8_CHAR) do
       if ch == "\r" then
         col = 0
@@ -112,8 +114,22 @@ local function settle(line)
       elseif ch == "\t" then
         col = col + 8 - col % 8
       else
-        col = col + 1
-        screen[col] = ch
+        local width = #ch > 1 and math.max(1, vim.api.nvim_strwidth(ch)) or 1
+        -- written over in part, a wide character goes, as in a terminal
+        for i = col + 1, col + width do
+          local span = spans[i]
+          if span then
+            for j = span[1], span[2] do
+              screen[j], spans[j] = " ", nil
+            end
+          end
+        end
+        local span = width > 1 and { col + 1, col + width } or nil
+        for i = col + 1, col + width do
+          screen[i], spans[i] = "", span
+        end
+        screen[col + 1] = ch
+        col = col + width
       end
       last = math.max(last, col)
     end
