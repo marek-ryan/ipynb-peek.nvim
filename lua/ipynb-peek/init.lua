@@ -439,8 +439,8 @@ local function drop_anchor(bufnr, anchor)
   end
 end
 
---- Index and source of the code cell `anchor` marks, or nil once that cell
---- is deleted or no longer a code cell.
+--- Index of the code cell `anchor` marks, or nil once that cell is deleted
+--- or no longer a code cell.
 local function anchored_cell(bufnr, anchor)
   if not vim.api.nvim_buf_is_valid(bufnr) then
     return nil
@@ -449,13 +449,12 @@ local function anchored_cell(bufnr, anchor)
   if mark[1] == nil or mark[3].invalid then
     return nil
   end
-  local parsed, lines = cells.snapshot(bufnr)
-  for pos, cell in ipairs(parsed) do
+  for pos, cell in ipairs(cells.parse(bufnr)) do
     if cell.start_line - 1 == mark[1] then
       if cell.cell_type ~= "code" then
         return nil
       end
-      return pos - 1, cells.source_from_lines(lines, cell)
+      return pos - 1
     end
   end
   return nil
@@ -486,8 +485,10 @@ function M.run_cell(advance)
     vim.notify("[ipynb-peek] current cell is not a code cell", vim.log.levels.WARN)
     return
   end
-  -- an empty cell runs nothing and keeps no count, as in Jupyter
-  if cells.source_from_lines(lines, cell):match("^%s*$") then
+  -- the text as it is now runs, as in Jupyter; an empty cell runs nothing
+  -- and keeps no count
+  local source = cells.source_from_lines(lines, cell)
+  if source:match("^%s*$") then
     if advance then
       advance_from(win, bufnr, parsed, lines, index)
     end
@@ -495,7 +496,7 @@ function M.run_cell(advance)
   end
   local anchor = anchor_cell(bufnr, cell)
   local accepted = with_session(bufnr, function(sess)
-    local current, source = anchored_cell(bufnr, anchor)
+    local current = anchored_cell(bufnr, anchor)
     drop_anchor(bufnr, anchor)
     if current == nil then
       say(sess, "run skipped: its cell was deleted", vim.log.levels.WARN)
@@ -629,15 +630,15 @@ local function cancel_run_all(sess, message)
   end
 end
 
---- Anchors the code cells at `indices`; each one's index and source are read
---- again when its turn comes.
+--- Anchors the code cells at `indices` with the source each has now; each
+--- one's index is read again when its turn comes.
 local function build_exec_queue(bufnr, indices)
-  local parsed = cells.parse(bufnr)
+  local parsed, lines = cells.snapshot(bufnr)
   local queue = {}
   for _, idx in ipairs(indices) do
     local cell = parsed[idx + 1]
     if cell and cell.cell_type == "code" then
-      table.insert(queue, { anchor = anchor_cell(bufnr, cell) })
+      table.insert(queue, { anchor = anchor_cell(bufnr, cell), source = cells.source_from_lines(lines, cell) })
     end
   end
   return queue
@@ -653,7 +654,7 @@ local function step_queue(sess, queue, position, generation, label)
     drop_chain(sess)
     return
   end
-  local index, source = anchored_cell(sess.bufnr, entry.anchor)
+  local index, source = anchored_cell(sess.bufnr, entry.anchor), entry.source
   if index == nil or source:match("^%s*$") then
     -- deleted since the run was asked for, or empty
     step_queue(sess, queue, position + 1, generation, label)
