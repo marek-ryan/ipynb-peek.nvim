@@ -333,9 +333,29 @@ describe("output.virt_lines", function()
     local part = { lines = { { string.rep("word ", 20), "IpynbPeekOutput" } } }
     local virt = output.virt_lines({ part }, 20, 3, "x")
     assert.are.same(
-      { "│ word word word word", "│ word word word word", "│ ... 3 more lines: x" },
+      { "│ word word word word", "│ word word word word", "│ ... more: x" },
       vim.tbl_map(row_text, virt)
     )
+  end)
+
+  it("counts the lines left out, not their wrapped rows", function()
+    local lines = {}
+    for i = 0, 39 do
+      lines[#lines + 1] = { string.format("row %02d ", i) .. string.rep("x", i * 3), "IpynbPeekOutput" }
+    end
+    for _, width in ipairs({ 120, 35 }) do
+      local virt = output.virt_lines({ { lines = lines } }, width, 12, "x")
+      assert.are.equal(12, #virt)
+      assert.are.equal("│ ... 29 more lines: x", row_text(virt[12]), "width " .. width)
+    end
+    local reversed = {}
+    for i = #lines, 1, -1 do
+      reversed[#reversed + 1] = lines[i]
+    end
+    for _, width in ipairs({ 120, 35 }) do
+      local virt = output.virt_lines({ { lines = reversed, kind = "error" } }, width, 12, "x")
+      assert.are.equal("│ ... 29 earlier lines: x", row_text(virt[1]), "width " .. width)
+    end
   end)
 end)
 
@@ -499,7 +519,7 @@ describe("output.virt_lines on output far over the cap", function()
     local virt = output.virt_lines({ { lines = { line, line } } }, 80, 5, "x")
     assert.are.equal(5, #virt)
     assert.are.equal("│ " .. string.rep("x", 80), row_text(virt[4]))
-    assert.are.equal("│ ... 1996 more lines: x", row_text(virt[5]))
+    assert.are.equal("│ ... 1 more line: x", row_text(virt[5]))
     assert.is_true(wrapped_rows <= 5)
   end)
 
@@ -511,7 +531,7 @@ describe("output.virt_lines on output far over the cap", function()
     }
     local virt = output.virt_lines({ part }, 80, 5, "x")
     assert.are.equal(5, #virt)
-    assert.is_truthy(row_text(virt[1]):match("^│ %.%.%. %d+ earlier lines: x$"))
+    assert.are.equal("│ ... 1 earlier line: x", row_text(virt[1]))
     for i = 2, 5 do
       assert.is_true(vim.api.nvim_strwidth(virt[i][2][1]) <= 80)
     end
@@ -524,7 +544,7 @@ describe("output.virt_lines on output far over the cap", function()
     local tail = { string.rep("word ", 20000) .. "the end", "IpynbPeekOutput" }
     local virt = output.virt_lines({ { lines = { line, tail } } }, 80, 5, "x", true)
     assert.are.equal(5, #virt)
-    assert.is_truthy(row_text(virt[1]):match("^│ %.%.%. %d+ earlier lines: x$"))
+    assert.are.equal("│ ... 1 earlier line: x", row_text(virt[1]))
     assert.is_truthy(row_text(virt[5]):match("end$"))
     assert.is_true(wrapped_rows < 1000)
   end)

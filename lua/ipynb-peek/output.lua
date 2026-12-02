@@ -453,17 +453,18 @@ local function row_estimate(text, width)
   return math.max(1, math.ceil(strwidth(text) / width))
 end
 
---- The first {limit} rows of {lines} wrapped to {width}, and an estimate of
---- the rows left out. Only text that can show is wrapped.
+--- The first {limit} rows of {lines} wrapped to {width}, each with the index
+--- of its line, and an estimate of the rows left out. Only text that can show
+--- is wrapped.
 local function head_rows(lines, width, limit)
   local rows, hidden = {}, 0
-  for _, line in ipairs(lines) do
+  for li, line in ipairs(lines) do
     if #rows >= limit then
       hidden = hidden + row_estimate(line[1], width)
     else
       local wrapped, more = M.wrap(line[1], width, limit - #rows)
       for _, text in ipairs(wrapped) do
-        rows[#rows + 1] = { text, line[2] }
+        rows[#rows + 1] = { text, line[2], li }
       end
       hidden = hidden + (more or 0)
     end
@@ -489,8 +490,8 @@ local function last_rows(text, width, limit)
   return vim.list_slice(rows, #rows - keep + 1), #rows - keep
 end
 
---- The last {limit} rows of {lines} wrapped to {width}, and an estimate of the
---- rows left out.
+--- The last {limit} rows of {lines} wrapped to {width}, each with the index of
+--- its line, and an estimate of the rows left out.
 local function tail_rows(lines, width, limit)
   local reversed, hidden = {}, 0
   for i = #lines, 1, -1 do
@@ -500,7 +501,7 @@ local function tail_rows(lines, width, limit)
     else
       local rows, before = last_rows(line[1], width, limit - #reversed)
       for r = #rows, 1, -1 do
-        reversed[#reversed + 1] = { rows[r], line[2] }
+        reversed[#reversed + 1] = { rows[r], line[2], i }
       end
       hidden = hidden + before
     end
@@ -542,7 +543,8 @@ end
 --- keeps the first rows, or an error's last ones (where the error itself is),
 --- or with {follow} the last rows of the whole block, the end of output that
 --- is still coming in. A row naming {hint} stands where the rows left out are:
---- "... N more lines" after kept rows, "... N earlier lines" above them. Each
+--- "... N more lines" after kept rows, "... N earlier lines" above them, N the
+--- lines none of whose rows show. Each
 --- part wraps only the rows it could show, so output far over the cap stays
 --- cheap. {image_rows}, if given, returns the virt_lines of an image part, or
 --- nil to show its placeholder line; those rows are shown whole and are not
@@ -596,7 +598,7 @@ function M.virt_lines(parts, width, max_lines, hint, follow, image_rows, edge)
   -- Rows left out follow the kept rows of a part read from the start and
   -- precede those of a part read from the end. Adjacent ones make one gap;
   -- with several gaps the row goes last.
-  local virt, shown, gap, gaps = {}, 0, nil, 0
+  local virt, shown, gap, gaps, left = {}, 0, nil, 0, 0
   local function leave_out(n)
     if n > 0 and gap ~= #virt + 1 then
       gap, gaps = #virt + 1, gaps + 1
@@ -615,6 +617,13 @@ function M.virt_lines(parts, width, max_lines, hint, follow, image_rows, edge)
         virt[#virt + 1] = chunks(rows[r], width, edge)
       end
       shown = shown + take[i]
+      if take[i] == 0 then
+        left = left + #parts[i].lines
+      elseif from_end[i] then
+        left = left + rows[first][3] - 1
+      else
+        left = left + #parts[i].lines - rows[take[i]][3]
+      end
       if not from_end[i] then
         leave_out(sizes[i] - take[i])
       end
@@ -626,7 +635,11 @@ function M.virt_lines(parts, width, max_lines, hint, follow, image_rows, edge)
       gap = #virt + 1
     end
     local where = gap == 1 and #virt > 0 and "earlier" or "more"
-    local text = string.format("... %d %s %s: %s", hidden, where, hidden == 1 and "line" or "lines", hint)
+    -- no count when only the rest of a line that shows in part is left out
+    local text = string.format("... %s: %s", where, hint)
+    if left > 0 then
+      text = string.format("... %d %s %s: %s", left, where, left == 1 and "line" or "lines", hint)
+    end
     -- cut to the block, or the edge or the window clips it mid-word
     if strwidth(text) > width then
       text = M.wrap(text, width, 1)[1]

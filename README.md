@@ -261,7 +261,9 @@ to see saved ones, and the buffer text and the saved file never change.
   the width, or the first one when the notebook is not current.
 - A block takes at most `max_lines` rows. Longer output keeps its first rows
   and ends in `... N more lines: <leader>jv`; an error keeps its last rows,
-  under `... N earlier lines: <leader>jv`. While a cell runs, its block keeps
+  under `... N earlier lines: <leader>jv`. N counts output lines, not wrapped
+  rows: those with no row shown. When only the rest of a wrapped line is cut,
+  the row reads `... more: <leader>jv`. While a cell runs, its block keeps
   the last rows of all its output, so output that keeps coming stays in view,
   and goes back to the first rows when the cell finishes.
 - `:IpynbPeekOutputOpen` opens the whole output of the cell under the cursor in
