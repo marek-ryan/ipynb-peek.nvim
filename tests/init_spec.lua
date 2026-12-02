@@ -296,6 +296,20 @@ describe("M.run_cell_and_advance", function()
     assert.is_truthy(notifications[#notifications]:find("not a code cell", 1, true))
   end)
 
+  it("refuses session commands in a notebook shown as raw text", function()
+    local bufnr = make_buffer({ "{ not json", "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
+    vim.b[bufnr].ipynb_read_error = "bad json"
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    for _, command in ipairs({ M.run_cell, M.run_cell_and_advance, M.run_all, M.open, M.start, M.restart_kernel }) do
+      notifications = {}
+      command()
+      assert.are.equal(1, #notifications)
+      assert.is_truthy(notifications[1]:find("could not be read", 1, true))
+    end
+    assert.are.equal(0, server_start_calls)
+    assert.are.same({}, requests)
+  end)
+
   it("sends no empty code cell to the kernel", function()
     make_buffer({ "# %%", "a = 1", "# %%", "", "# %%", "b = 2" }, vim.fn.tempname() .. ".ipynb")
     M.open()
