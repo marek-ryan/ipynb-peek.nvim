@@ -405,6 +405,7 @@ class TestHTTPAndSecurity(unittest.TestCase):
         # Re-running the display cell drops the old output; late updates are ignored
         self.session._running_msgs["m3"] = {"index": 1, "code_hash": "h", "start_time": 0.0}
         self._iopub("m3", "status", execution_state="busy")
+        self._iopub("m3", "execute_input", execution_count=2)
         self.events.clear()
         self._display("m2", "update_display_data", "d1", {"text/plain": "3"})
         self.assertEqual(self.session.cells[1]["outputs"], [])
@@ -480,8 +481,39 @@ class TestLiveOutputs(unittest.TestCase):
         queued_at = time.monotonic() - 5.0
         self.session._running_msgs["p"] = {"index": 0, "code_hash": "h", "start_time": queued_at}
         self._iopub("p", "status", execution_state="busy")
+        self._iopub("p", "execute_input", execution_count=1)
         self._iopub("p", "status", execution_state="idle")
         self.assertLess(self.session.cells[0]["duration_ms"], 1000)
+
+    def test_aborted_request_leaves_the_cell_as_it_was(self):
+        session = self.session
+        session._ensure_kernel = lambda: None
+        session._kc = mock.Mock()
+        session._kc.execute.side_effect = ["m1", "m2"]
+        session.cmd_execute({"index": 1, "code": "y = 1"})
+        self._iopub("m1", "status", execution_state="busy")
+        self._iopub("m1", "execute_input", execution_count=1)
+        self._print("m1", "old\n")
+        self._iopub("m1", "status", execution_state="idle")
+        ran = copy.deepcopy(session.cells[1])
+        state = dict(session.exec_state[1])
+        self.assertNotIn(1, session.stale_map)
+
+        # queued behind a cell that fails: the kernel aborts it
+        session.cmd_execute({"index": 1, "code": "y = 2"})
+        self.assertEqual(session.cells[1]["outputs"], ran["outputs"])
+        self._iopub("m2", "status", execution_state="busy")
+        self._iopub("m2", "status", execution_state="idle")
+
+        cell = session.cells[1]
+        for key in ("execution_count", "outputs", "has_error", "duration_ms"):
+            self.assertEqual(cell[key], ran[key], key)
+        self.assertEqual(session.exec_state[1], state)
+        self.assertIn(1, session.stale_map)
+        status = [e for e in self.events if e.get("type") == "cell_status" and e["index"] == 1]
+        self.assertEqual((status[-1]["status"], status[-1].get("aborted")), ("idle", True))
+        self.assertNotIn("aborted", [s for s in status if s["status"] == "idle"][0])
+        self.assertEqual(self._reported(1)[-1]["outputs"], ran["outputs"])
 
     def _reported(self, idx: int | None = None) -> list[dict]:
         return [

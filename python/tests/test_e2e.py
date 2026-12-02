@@ -261,6 +261,35 @@ class TestRealKernelE2E(unittest.TestCase):
         assert final is not None
         self.assertEqual(final["outputs"][0]["text"], "".join(f"{i}\n" for i in range(20)))
 
+    def test_request_aborted_behind_an_error_leaves_its_cell_alone(self):
+        kernel_name = os.environ.get("IPYNB_PEEK_E2E_KERNEL", "python3")
+        nb = {
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": {"kernelspec": {"name": kernel_name}},
+            "cells": [
+                {"cell_type": "code", "source": "", "execution_count": None, "outputs": []},
+                {"cell_type": "code", "source": "", "execution_count": None, "outputs": []},
+            ],
+        }
+        self.assertTrue(self._send("render", notebook=json.dumps(nb), dir=self.tmpdir.name)["ok"])
+        self.assertTrue(self._send("execute", index=1, code="y = 1\nprint(y)")["ok"])
+        ran, ran_outputs = self._wait_cell_idle(1)
+        assert ran_outputs is not None
+
+        self.assertTrue(self._send("execute", index=0, code="import time\ntime.sleep(0.5)\n1/0")["ok"])
+        self.assertTrue(self._send("execute", index=1, code="y = 2\nprint(y)")["ok"])
+        failed, _ = self._wait_cell_idle(0)
+        self.assertTrue(failed["has_error"])
+        aborted, outputs = self._wait_cell_idle(1)
+        self.assertTrue(aborted.get("aborted"))
+        self.assertEqual(aborted["execution_count"], ran["execution_count"])
+        self.assertFalse(aborted["has_error"])
+        assert outputs is not None
+        self.assertEqual(outputs["outputs"], ran_outputs["outputs"])
+        stale = self._send("dag_query", kind="deps", index=1)["stale"]
+        self.assertTrue(stale)
+
     def test_kernel_death_stops_its_children_and_removes_its_connection_file(self):
         kernel_name = os.environ.get("IPYNB_PEEK_E2E_KERNEL", "python3")
         empty = {"cell_type": "code", "source": "", "execution_count": None, "outputs": []}
