@@ -439,25 +439,34 @@ local function drop_anchor(bufnr, anchor)
   end
 end
 
---- Index of the code cell `anchor` marks, or nil once that cell is deleted
---- or no longer a code cell.
-local function anchored_cell(bufnr, anchor)
+--- Index of the code cell queue entry `entry` runs, or nil once that cell is
+--- deleted or no longer a code cell. An anchor lost to a rewrite of the whole
+--- buffer (:e!, a formatter) moves to the cell at the entry's last index when
+--- that cell still has the source the run was asked for.
+local function entry_index(bufnr, entry)
   if not vim.api.nvim_buf_is_valid(bufnr) then
     return nil
   end
-  local mark = vim.api.nvim_buf_get_extmark_by_id(bufnr, anchor_ns, anchor, { details = true })
-  if mark[1] == nil or mark[3].invalid then
-    return nil
-  end
-  for pos, cell in ipairs(cells.parse(bufnr)) do
-    if cell.start_line - 1 == mark[1] then
-      if cell.cell_type ~= "code" then
-        return nil
+  local mark = vim.api.nvim_buf_get_extmark_by_id(bufnr, anchor_ns, entry.anchor, { details = true })
+  local parsed, lines = cells.snapshot(bufnr)
+  if mark[1] ~= nil and not mark[3].invalid then
+    for pos, cell in ipairs(parsed) do
+      if cell.start_line - 1 == mark[1] then
+        if cell.cell_type ~= "code" then
+          return nil
+        end
+        entry.index = pos - 1
+        return entry.index
       end
-      return pos - 1
     end
   end
-  return nil
+  local cell = parsed[entry.index + 1]
+  if not cell or cell.cell_type ~= "code" or cells.source_from_lines(lines, cell) ~= entry.source then
+    return nil
+  end
+  drop_anchor(bufnr, entry.anchor)
+  entry.anchor = anchor_cell(bufnr, cell)
+  return entry.index
 end
 
 function M.run_cell(advance)
@@ -494,10 +503,10 @@ function M.run_cell(advance)
     end
     return
   end
-  local anchor = anchor_cell(bufnr, cell)
+  local entry = { anchor = anchor_cell(bufnr, cell), index = index, source = source }
   local accepted = with_session(bufnr, function(sess)
-    local current = anchored_cell(bufnr, anchor)
-    drop_anchor(bufnr, anchor)
+    local current = entry_index(bufnr, entry)
+    drop_anchor(bufnr, entry.anchor)
     if current == nil then
       say(sess, "run skipped: its cell was deleted", vim.log.levels.WARN)
       return
@@ -510,7 +519,7 @@ function M.run_cell(advance)
     end)
   end)
   if not accepted then
-    drop_anchor(bufnr, anchor)
+    drop_anchor(bufnr, entry.anchor)
   end
   if accepted and advance then
     advance_from(win, bufnr, parsed, lines, index)
@@ -638,7 +647,11 @@ local function build_exec_queue(bufnr, indices)
   for _, idx in ipairs(indices) do
     local cell = parsed[idx + 1]
     if cell and cell.cell_type == "code" then
-      table.insert(queue, { anchor = anchor_cell(bufnr, cell), source = cells.source_from_lines(lines, cell) })
+      table.insert(queue, {
+        anchor = anchor_cell(bufnr, cell),
+        index = idx,
+        source = cells.source_from_lines(lines, cell),
+      })
     end
   end
   return queue
@@ -654,7 +667,7 @@ local function step_queue(sess, queue, position, generation, label)
     drop_chain(sess)
     return
   end
-  local index, source = anchored_cell(sess.bufnr, entry.anchor), entry.source
+  local index, source = entry_index(sess.bufnr, entry), entry.source
   if index == nil or source:match("^%s*$") then
     -- deleted since the run was asked for, or empty
     step_queue(sess, queue, position + 1, generation, label)
@@ -678,7 +691,7 @@ local function step_queue(sess, queue, position, generation, label)
     end
     step_queue(sess, queue, position + 1, generation, label)
   end
-  run.waiters[entry.anchor] = waiter
+  run.waiters[entry] = waiter
 
   sync_if_moved(sess)
   sess.client:request("execute", { index = index, code = source }, function(decoded)
@@ -687,7 +700,7 @@ local function step_queue(sess, queue, position, generation, label)
       return
     end
     if generation == run.generation then
-      run.waiters[entry.anchor] = nil
+      run.waiters[entry] = nil
       drop_chain(sess)
     end
     say(sess, "execute error: " .. tostring(decoded.error), vim.log.levels.ERROR)
@@ -716,11 +729,21 @@ local function run_indices(sess, indices, label)
   end
 end
 
+local function stop_lost_chain(sess, waiter)
+  say(sess, waiter.label .. " stopped: its running cell was deleted or replaced", vim.log.levels.WARN)
+  cancel_run_all(sess)
+end
+
 --- Hands an idle report to the chain waiter of the cell now at its index.
 local function settle_waiter(sess, status_info)
-  for anchor, waiter in pairs(sess.run.waiters) do
-    if anchored_cell(sess.bufnr, anchor) == status_info.index then
-      sess.run.waiters[anchor] = nil
+  for entry, waiter in pairs(sess.run.waiters) do
+    local index = entry_index(sess.bufnr, entry)
+    if index == nil then
+      stop_lost_chain(sess, waiter)
+      return
+    end
+    if index == status_info.index then
+      sess.run.waiters[entry] = nil
       waiter.done(status_info)
       return
     end
@@ -731,17 +754,16 @@ end
 --- waiter whose cell finished while its index moved settles here, and one
 --- whose cell was deleted ends the chain.
 local function settle_waiter_from_all(sess, list)
-  for anchor, waiter in pairs(sess.run.waiters) do
+  for entry, waiter in pairs(sess.run.waiters) do
     if waiter.sent then
-      local index = anchored_cell(sess.bufnr, anchor)
+      local index = entry_index(sess.bufnr, entry)
       if index == nil then
-        say(sess, waiter.label .. " stopped: its running cell was deleted", vim.log.levels.WARN)
-        cancel_run_all(sess)
+        stop_lost_chain(sess, waiter)
         return
       end
       for _, info in ipairs(list) do
         if type(info) == "table" and info.index == index and info.status == "idle" then
-          sess.run.waiters[anchor] = nil
+          sess.run.waiters[entry] = nil
           waiter.done(info)
           return
         end

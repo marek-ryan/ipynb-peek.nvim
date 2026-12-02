@@ -1963,6 +1963,48 @@ describe("run all while cells are added or deleted", function()
     assert.are.same({ { 0, "A" }, { 1, "B" } }, sent_executes())
   end)
 
+  it("goes on after the whole buffer is rewritten with the same text", function()
+    local lines = { "# %%", "A", "# %%", "B", "# %%", "C" }
+    local bufnr = start(lines)
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+    idle(0)
+    idle(1)
+    assert.are.same({ { 0, "A" }, { 1, "B" }, { 2, "C" } }, sent_executes())
+  end)
+
+  it("goes on after :e! reloads the notebook", function()
+    local path = vim.fn.tempname() .. ".ipynb"
+    local nb = { nbformat = 4, nbformat_minor = 5, metadata = vim.empty_dict(), cells = {} }
+    for _, source in ipairs({ "A", "B", "C" }) do
+      table.insert(nb.cells, {
+        cell_type = "code",
+        metadata = vim.empty_dict(),
+        execution_count = vim.NIL,
+        outputs = {},
+        source = source,
+      })
+    end
+    vim.fn.writefile({ vim.json.encode(nb) }, path)
+    vim.cmd.edit(vim.fn.fnameescape(path))
+    M.open()
+    last_start_opts.on_ready()
+    requests = {}
+    M.run_all()
+    requests[1].cb({ ok = true })
+    vim.cmd("edit!")
+    idle(0)
+    idle(1)
+    assert.are.same({ { 0, "A" }, { 1, "B" }, { 2, "C" } }, sent_executes())
+  end)
+
+  it("stops with a notice when a rewrite of the whole buffer changes the running cell", function()
+    local bufnr = start({ "# %%", "A", "# %%", "B" })
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "# %%", "A2", "# %%", "B" })
+    idle(0)
+    assert.are.same({ { 0, "A" } }, sent_executes())
+    assert.is_truthy((notifications[#notifications] or ""):find("run all stopped", 1, true))
+  end)
+
   it("stops with a notice when the running cell is deleted", function()
     local bufnr = start({ "# %%", "A", "# %%", "B" })
     edit(bufnr, 0, 2, {})

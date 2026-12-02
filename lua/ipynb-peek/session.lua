@@ -79,7 +79,7 @@ function M.begin(bufnr)
     rendered = false,
     preview_on_ready = false,
     startup_timer = nil,
-    --- run all / run slice chain: anchor of the running cell -> waiter, the
+    --- run all / run slice chain: queue entry of the running cell -> waiter, the
     --- anchored queue, and the generation that a new chain or a cancel bumps
     run = { waiters = {}, queue = {}, generation = 0 },
     --- number of cells in the last render or sync sent, the syncs that changed
