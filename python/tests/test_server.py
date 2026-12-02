@@ -23,6 +23,42 @@ import render
 import server
 
 
+def _drain(sse) -> list:
+    items = []
+    while True:
+        try:
+            items.append(sse.get(timeout=0))
+        except server.queue.Empty:
+            return items
+
+
+class TestEventMailbox(unittest.TestCase):
+    def test_stalled_client_keeps_the_latest_render_of_each_cell(self):
+        session = server.NotebookSession(emit_fn=lambda e: None)
+        self.addCleanup(session.close)
+        session.cmd_render(
+            {"cells": [{"cell_type": "code", "source": "a"}, {"cell_type": "code", "source": "b"}]}
+        )
+        sse = session.add_sse_client()
+        for i in range(400):
+            session.cells[i % 2]["outputs"] = [
+                {"output_type": "stream", "name": "stdout", "text": f"step {i}\n"}
+            ]
+            session._broadcast_cell(i % 2)
+            session.cmd_cursor({"index": i % 2})
+        pending = _drain(sse)
+        self.assertEqual(sorted(event for event, _ in pending), ["cell", "cell", "cursor"])
+        cells = {json.loads(d)["index"]: json.loads(d)["html"] for e, d in pending if e == "cell"}
+        self.assertIn("step 398", cells[0])
+        self.assertIn("step 399", cells[1])
+
+        # a full render replaces the cell renders queued before it, not after it
+        session._broadcast_cell(0)
+        session._broadcast_full()
+        session._broadcast_cell(1)
+        self.assertEqual([event for event, _ in _drain(sse)], ["full", "cell"])
+
+
 class TestHTTPAndSecurity(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
@@ -359,7 +395,7 @@ class TestHTTPAndSecurity(unittest.TestCase):
         self.assertEqual(self._cell_outputs_events(), [])
         self.session._clock = lambda: time.monotonic() + server.LIVE_OUTPUTS_INTERVAL
         self.session._flush_preview()
-        last_event, last_data = list(sse.queue)[-1]
+        last_event, last_data = _drain(sse)[-1]
         self.assertEqual(last_event, "cell")
         self.assertIn("<strong>world</strong>", json.loads(last_data)["html"])
 
@@ -427,7 +463,7 @@ class TestHTTPAndSecurity(unittest.TestCase):
         sse = self.session.add_sse_client()
         palette = {"mode": "dark", "colors": {"bg": "#1e2127", "k": "#c678dd"}}
         self.assertTrue(self.session.dispatch({"type": "theme", **palette})["ok"])
-        event, data = list(sse.queue)[-1]
+        event, data = _drain(sse)[-1]
         self.assertEqual(event, "theme")
         self.assertIn("--bg:#1e2127", data)
         _, body, _ = self._req("GET", f"/?token={self.token}")
@@ -436,7 +472,7 @@ class TestHTTPAndSecurity(unittest.TestCase):
         self.assertIn(b"--hl-k:#c678dd", export)
 
         self.session.dispatch({"type": "theme", "mode": "auto"})
-        self.assertEqual(list(sse.queue)[-1], ("theme", ":root{}"))
+        self.assertEqual(_drain(sse)[-1], ("theme", ":root{}"))
         _, body, _ = self._req("GET", f"/?token={self.token}")
         self.assertIn(b'<style id="theme"></style>', body)
 
@@ -528,7 +564,7 @@ class TestLiveOutputs(unittest.TestCase):
             self.session._flush_preview()
         self.assertLessEqual(renders.call_count, 3)
         self.assertEqual(self.session._preview_due, {})
-        cells = [json.loads(data) for event, data in list(sse.queue) if event == "cell"]
+        cells = [json.loads(data) for event, data in _drain(sse) if event == "cell"]
         self.assertIn("<p>299</p>", cells[-1]["html"])
 
     def test_aborted_request_leaves_the_cell_as_it_was(self):
