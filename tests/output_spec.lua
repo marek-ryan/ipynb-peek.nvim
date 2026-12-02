@@ -134,6 +134,29 @@ describe("output.format_outputs", function()
     )
   end)
 
+  it("takes over the lines a stream had ended when a report only adds to it", function()
+    local chunks = { "a\27[31mb", "\27[0m\n12", "3\r4", "5\nx\27", "(By\n\27]8;;u\27\\l", "ink\27]8;;\27\\\n", "end" }
+    local text, previous = "", nil
+    for _, chunk in ipairs(chunks) do
+      text = text .. chunk
+      local outputs = { stream("first\n"), stream(text, "stderr") }
+      local parts = output.format_outputs(outputs, previous)
+      assert.are.same(output.format_outputs(outputs), parts)
+      previous = parts
+    end
+    assert.are.same({ "first", "ab", "453", "xy", "link", "end" }, texts(previous))
+
+    local grown = output.format_outputs({ stream("first\nsecond\n"), stream(text .. "!\nmore", "stderr") }, previous)
+    assert.are.equal(previous[1].lines[1], grown[1].lines[1])
+    -- past an OSC escape, which can span lines, the whole text is formatted
+    assert.are_not.equal(previous[2].lines[3], grown[2].lines[3])
+    assert.are.same({ "first", "second", "ab", "453", "xy", "link", "end!", "more" }, texts(grown))
+    -- another stream, or text the earlier one does not start, is formatted anew
+    local other = output.format_outputs({ stream("first\nx", "stderr"), stream("other\n") }, grown)
+    assert.are.same({ "first", "x", "other" }, texts(other))
+    assert.are.equal("IpynbPeekOutputStderr", other[1].lines[1][2])
+  end)
+
   it("picks markdown, then an image, then text/plain, then a placeholder", function()
     local function data(d)
       return { output_type = "display_data", metadata = {}, data = d }

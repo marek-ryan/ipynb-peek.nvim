@@ -192,6 +192,26 @@ local function add_text(out, text, hl)
   end
 end
 
+--- Lines of a stream's {text}. When it only grew since an {earlier} part,
+--- that part's ended lines are taken over: escapes other than OSC never span
+--- a newline, so text added after one leaves the lines above it as they were.
+local function add_stream(out, text, hl, earlier)
+  local from, old = 1, earlier and earlier.stream
+  if
+    old
+    and #old <= #text
+    and earlier.lines[1][2] == hl
+    and not old:find("\27]", 1, true)
+    and text:sub(1, #old) == old
+  then
+    from = old:match("^.*\n()") or 1
+    for i = 1, #earlier.lines - (from > #old and 0 or 1) do
+      out[i] = earlier.lines[i]
+    end
+  end
+  add_text(out, text:sub(from), hl)
+end
+
 --- Markdown as text, with heading lines and fenced code picked out.
 local function add_markdown(out, text)
   local first = #out + 1
@@ -312,14 +332,22 @@ end
 
 --- nbformat outputs as display parts, one per output with something to show:
 --- { lines = { { text, hl_group }, ... }, kind = "error" | "markdown" | "image"
---- | nil }. An image part also has image = { mime, data, meta }.
-function M.format_outputs(outputs)
-  local parts = {}
-  for _, output in ipairs(type(outputs) == "table" and outputs or {}) do
-    local lines, kind, img = {}, nil, nil
+--- | nil }. An image part also has image = { mime, data, meta }; a stream
+--- part has its text and output index, so given an earlier call's parts as
+--- {previous}, a stream that only grew keeps the lines it had ended.
+function M.format_outputs(outputs, previous)
+  local parts, earlier = {}, {}
+  for _, part in ipairs(previous or {}) do
+    if part.stream then
+      earlier[part.index] = part
+    end
+  end
+  for i, output in ipairs(type(outputs) == "table" and outputs or {}) do
+    local lines, kind, img, text = {}, nil, nil, nil
     local otype = type(output) == "table" and output.output_type or nil
     if otype == "stream" then
-      add_text(lines, join(output.text), output.name == "stderr" and HL.stderr or HL.text)
+      text = join(output.text)
+      add_stream(lines, text, output.name == "stderr" and HL.stderr or HL.text, earlier[i])
     elseif otype == "error" then
       kind = "error"
       local ename, evalue = join(output.ename), join(output.evalue)
@@ -355,7 +383,7 @@ function M.format_outputs(outputs)
       end
     end
     if #lines > 0 then
-      parts[#parts + 1] = { lines = lines, kind = kind, image = img }
+      parts[#parts + 1] = { lines = lines, kind = kind, image = img, stream = text, index = text and i }
     end
   end
   return parts
@@ -702,7 +730,7 @@ local function text_width(bufnr, fallback)
   return math.max(MIN_WIDTH, info.width - info.textoff - gutter_width)
 end
 
-local function new_entry(nb_cell, id)
+local function new_entry(nb_cell, id, previous)
   if not id then
     next_id = next_id + 1
     id = next_id
@@ -714,7 +742,7 @@ local function new_entry(nb_cell, id)
     execution_count = type(nb_cell.execution_count) == "number" and nb_cell.execution_count or nil,
     source = join(nb_cell.source),
     dropped_at = nb_cell.dropped_at,
-    parts = M.format_outputs(nb_cell.outputs),
+    parts = M.format_outputs(nb_cell.outputs, previous),
   }
 end
 
@@ -1095,7 +1123,7 @@ function M.update(bufnr, parsed, sources, pos, nb_cell)
   local aligned, detached = require("ipynb-peek.ipynb").align_cells(state, parsed, sources, function(cell)
     return new_entry({ cell_type = cell.cell_type })
   end)
-  aligned[pos] = new_entry(nb_cell, aligned[pos].id)
+  aligned[pos] = new_entry(nb_cell, aligned[pos].id, aligned[pos].parts)
   state.cells, state.detached = aligned, detached
   draw(bufnr)
 end
