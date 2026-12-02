@@ -1739,3 +1739,53 @@ describe("several notebooks", function()
     }, vim.list_slice(lines, #lines - 2))
   end)
 end)
+
+local function sent_executes()
+  local list = {}
+  for _, r in ipairs(requests) do
+    if r.cmd == "execute" then
+      table.insert(list, { r.fields.index, r.fields.code })
+    end
+  end
+  return list
+end
+
+describe("a run asked for while the server starts", function()
+  local orig_notify = vim.notify
+  local notifications
+
+  before_each(function()
+    M.close_all()
+    requests = {}
+    notifications = {}
+    vim.notify = function(msg)
+      table.insert(notifications, msg)
+    end
+    M.config.start_on_run = true
+  end)
+
+  after_each(function()
+    vim.notify = orig_notify
+    M.close_all()
+    M.config.start_on_run = false
+  end)
+
+  it("runs its own cell after a cell is added above it", function()
+    local bufnr = make_buffer({ "# %%", "a = 1", "# %%", "b = 2" }, vim.fn.tempname() .. ".ipynb")
+    vim.api.nvim_win_set_cursor(0, { 4, 0 })
+    M.run_cell()
+    vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "# %%", "z = 0" })
+    last_start_opts.on_ready()
+    assert.are.same({ { 2, "b = 2" } }, sent_executes())
+  end)
+
+  it("is dropped with a notice once its cell is deleted", function()
+    local bufnr = make_buffer({ "# %%", "a = 1", "# %%", "b = 2" }, vim.fn.tempname() .. ".ipynb")
+    vim.api.nvim_win_set_cursor(0, { 4, 0 })
+    M.run_cell()
+    vim.api.nvim_buf_set_lines(bufnr, 2, 4, false, {})
+    last_start_opts.on_ready()
+    assert.are.same({}, sent_executes())
+    assert.is_truthy(notifications[#notifications]:find("deleted", 1, true))
+  end)
+end)

@@ -368,6 +368,42 @@ local function advance_from(win, bufnr, parsed, lines, index)
   cells.jump_to_cell_in_window(win, bufnr, index + 1, 1, false)
 end
 
+-- marks the marker row of a cell whose run is queued, so the run follows the
+-- cell through edits instead of keeping its index
+local anchor_ns = vim.api.nvim_create_namespace("ipynb-peek-run")
+
+local function anchor_cell(bufnr, cell)
+  return vim.api.nvim_buf_set_extmark(bufnr, anchor_ns, cell.start_line - 1, 0, { invalidate = true })
+end
+
+local function drop_anchor(bufnr, anchor)
+  if vim.api.nvim_buf_is_valid(bufnr) then
+    vim.api.nvim_buf_del_extmark(bufnr, anchor_ns, anchor)
+  end
+end
+
+--- Index and source of the code cell `anchor` marks, or nil once that cell
+--- is deleted or no longer a code cell.
+local function anchored_cell(bufnr, anchor)
+  if not vim.api.nvim_buf_is_valid(bufnr) then
+    return nil
+  end
+  local mark = vim.api.nvim_buf_get_extmark_by_id(bufnr, anchor_ns, anchor, { details = true })
+  if mark[1] == nil or mark[2] ~= 0 or mark[3].invalid then
+    return nil
+  end
+  local parsed, lines = cells.snapshot(bufnr)
+  for pos, cell in ipairs(parsed) do
+    if cell.start_line - 1 == mark[1] then
+      if cell.cell_type ~= "code" then
+        return nil
+      end
+      return pos - 1, cells.source_from_lines(lines, cell)
+    end
+  end
+  return nil
+end
+
 function M.run_cell(advance)
   local bufnr = vim.api.nvim_get_current_buf()
   local win = vim.api.nvim_get_current_win()
@@ -390,14 +426,23 @@ function M.run_cell(advance)
     vim.notify("[ipynb-peek] current cell is not a code cell", vim.log.levels.WARN)
     return
   end
-  local source = cells.source_from_lines(lines, cell)
+  local anchor = anchor_cell(bufnr, cell)
   local accepted = with_session(bufnr, function(sess)
-    sess.client:request("execute", { index = index, code = source }, function(decoded)
+    local current, source = anchored_cell(bufnr, anchor)
+    drop_anchor(bufnr, anchor)
+    if current == nil then
+      say(sess, "run skipped: its cell was deleted", vim.log.levels.WARN)
+      return
+    end
+    sess.client:request("execute", { index = current, code = source }, function(decoded)
       if not decoded.ok then
         say(sess, "execute error: " .. tostring(decoded.error), vim.log.levels.ERROR)
       end
     end)
   end)
+  if not accepted then
+    drop_anchor(bufnr, anchor)
+  end
   if accepted and advance then
     advance_from(win, bufnr, parsed, lines, index)
   end
@@ -1158,6 +1203,7 @@ local function close_session(sess)
   if vim.api.nvim_buf_is_valid(bufnr) then
     vim.api.nvim_clear_autocmds({ group = aug, buffer = bufnr })
     vim.api.nvim_buf_clear_namespace(bufnr, status_ns, 0, -1)
+    vim.api.nvim_buf_clear_namespace(bufnr, anchor_ns, 0, -1)
   end
   cells.invalidate(bufnr)
   output.running_changed(bufnr)
