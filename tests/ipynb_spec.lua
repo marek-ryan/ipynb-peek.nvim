@@ -751,3 +751,68 @@ describe("ipynb empty notebooks", function()
     os.remove(path)
   end)
 end)
+
+describe("ipynb cell attachments", function()
+  local png = { ["image/png"] = "iVBORw0KGgo=" }
+  local path, bufnr, original
+
+  before_each(function()
+    path = vim.fn.tempname() .. ".ipynb"
+    original = vim.json.encode({
+      nbformat = 4,
+      nbformat_minor = 5,
+      metadata = vim.empty_dict(),
+      cells = {
+        {
+          id = "m0",
+          cell_type = "markdown",
+          metadata = vim.empty_dict(),
+          attachments = { ["image.png"] = png },
+          source = { "![img](attachment:image.png)" },
+        },
+        { id = "c0", cell_type = "code", metadata = vim.empty_dict(), execution_count = vim.NIL, outputs = {}, source = { "a = 1" } },
+        {
+          id = "r0",
+          cell_type = "raw",
+          metadata = vim.empty_dict(),
+          attachments = { ["raw.png"] = png },
+          source = { "raw" },
+        },
+      },
+    })
+    vim.fn.writefile(vim.split(original, "\n", { plain = true }), path, "b")
+    bufnr = vim.api.nvim_create_buf(false, false)
+    vim.api.nvim_set_current_buf(bufnr)
+    ipynb.read_buffer(bufnr, path)
+  end)
+
+  after_each(function()
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+    os.remove(path)
+  end)
+
+  local function save()
+    ipynb.write_buffer(bufnr, path)
+    return table.concat(vim.fn.readfile(path, "b"), "\n")
+  end
+
+  it("keeps them on an unchanged save", function()
+    assert.are.same(vim.json.decode(original), vim.json.decode(save()))
+  end)
+
+  it("keeps them on an edited markdown cell", function()
+    vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { "# Before ![img](attachment:image.png)" })
+    local saved = vim.json.decode(save()).cells
+    assert.are.same({ ["image.png"] = png }, saved[1].attachments)
+    assert.are.same({ ["raw.png"] = png }, saved[3].attachments)
+    assert.is_nil(saved[2].attachments)
+  end)
+
+  it("drops them with their cell", function()
+    vim.api.nvim_buf_set_lines(bufnr, 0, 3, false, {})
+    local saved = vim.json.decode(save()).cells
+    assert.are.equal(2, #saved)
+    assert.is_nil(saved[1].attachments)
+    assert.are.same({ ["raw.png"] = png }, saved[2].attachments)
+  end)
+end)
