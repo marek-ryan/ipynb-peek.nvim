@@ -699,3 +699,26 @@ describe("ipynb save keeps the file it replaces", function()
     assert.is_truthy(table.concat(vim.fn.readfile(target), "\n"):find("edited = 1", 1, true))
   end)
 end)
+
+describe("ipynb notebooks older than nbformat 4.5", function()
+  local lines = { "# %%", "a = 1", "", "# %% [markdown]", "# Title" }
+
+  it("saves them without cell ids and keeps their minor version", function()
+    for minor = 0, 4 do
+      local nb = ipynb.from_lines(lines, { nbformat = 4, nbformat_minor = minor })
+      local saved = vim.json.decode(ipynb.encode_notebook(nb))
+      assert.are.equal(minor, saved.nbformat_minor)
+      assert.are.equal(2, #saved.cells)
+      for _, cell in ipairs(saved.cells) do
+        assert.is_nil(cell.id)
+      end
+    end
+  end)
+
+  it("still gives 4.5 cells ids", function()
+    local nb = ipynb.from_lines(lines, { nbformat = 4, nbformat_minor = 5 })
+    local saved = vim.json.decode(ipynb.encode_notebook(nb))
+    assert.is_truthy(saved.cells[1].id)
+    assert.is_truthy(saved.cells[2].id)
+  end)
+end)
