@@ -816,6 +816,8 @@ class NotebookSession:
         cell = self.cells[idx]
         state = content.get("execution_state")
         if state == "busy":
+            # Busy marks the kernel taking this request, not it joining the queue.
+            run_info["start_time"] = time.monotonic()
             cell["status"] = "busy"
             cell["has_error"] = False
             cell["outputs"] = []

@@ -475,6 +475,13 @@ class TestLiveOutputs(unittest.TestCase):
         self.now += seconds
         self.session._flush_live_outputs()
 
+    def test_duration_leaves_out_the_time_queued_behind_another_cell(self):
+        queued_at = time.monotonic() - 5.0
+        self.session._running_msgs["p"] = {"index": 0, "code_hash": "h", "start_time": queued_at}
+        self._iopub("p", "status", execution_state="busy")
+        self._iopub("p", "status", execution_state="idle")
+        self.assertLess(self.session.cells[0]["duration_ms"], 1000)
+
     def _reported(self, idx: int | None = None) -> list[dict]:
         return [
             e
