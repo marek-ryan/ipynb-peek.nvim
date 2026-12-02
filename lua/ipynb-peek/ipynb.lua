@@ -341,9 +341,24 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
     end
   end
 
+  local copies = {}
+  for j = 1, positional do
+    local source = prev_cells[j].source
+    if source ~= nil then
+      copies[source] = (copies[source] or 0) + 1
+    end
+  end
+
+  -- A text stored more than once matches by position only by chance, e.g.
+  -- after a cell was inserted above it, so those cells go by order below.
   for i, cell in ipairs(parsed) do
     local prev = i <= positional and prev_cells[i] or nil
-    if prev and prev.cell_type == cell.cell_type and same_text(prev, i) then
+    if
+      prev
+      and prev.cell_type == cell.cell_type
+      and same_text(prev, i)
+      and copies[prev.source] == 1
+    then
       matched[i] = prev
       used_prev[i] = true
       anchor[i] = i

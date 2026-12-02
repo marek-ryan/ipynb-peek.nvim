@@ -988,6 +988,12 @@ describe("ipynb matching with cells added or deleted elsewhere", function()
     -- one cell for two stored entries: either may be the deleted one
     assert.are.same({ "A", "NEW", "D" }, ids_for(abcd, { base[1], rewritten, "summary(df)" }))
   end)
+
+  it("keeps each copy of a repeated cell on its own when a cell is inserted at the top", function()
+    local p = "print(1)"
+    local stored = { { "p1", p }, { "p2", p }, { "a", "a = 1" }, { "p3", p } }
+    assert.are.same({ "NEW", "p1", "p2", "a", "p3" }, ids_for(stored, { "x = 9", p, p, "a = 1", p }))
+  end)
 end)
 
 describe("ipynb cell metadata the marker shows", function()
