@@ -287,3 +287,285 @@ describe("cells.place_line", function()
     vim.api.nvim_buf_delete(bufnr, { force = true })
   end)
 end)
+
+local repo = vim.fn.fnamemodify(debug.getinfo(1, "S").source:gsub("^@", ""), ":p:h:h")
+local driver = repo .. "/tests/typing.lua"
+
+--- Starts a child nvim that opens a notebook of {lines} and types {keys} one
+--- per idle cycle from {cursor}, as tests/typing.lua describes. wait() gives
+--- the buffer before the first key and after each one.
+local function typing(lines, cursor, keys)
+  -- a driver that does not compile never reaches its own guards in the child
+  assert(loadfile(driver))
+  -- the driver quits on its own by then; this covers a child that hangs anyway
+  local deadline = vim.uv.hrtime() / 1e6 + (#keys + 1) * 150 + 8000
+  local job, result = vim.fn.tempname(), vim.fn.tempname()
+  vim.fn.writefile({
+    vim.json.encode({
+      lines = lines,
+      cursor = cursor,
+      keys = keys,
+      formatoptions = "jcroqlnt",
+      result = result,
+    }),
+  }, job)
+  local child = vim.system({
+    vim.v.progpath,
+    "--headless",
+    "--noplugin",
+    "-n",
+    "-i",
+    "NONE",
+    "-u",
+    repo .. "/tests/minimal_init.lua",
+    "-c",
+    "luafile " .. vim.fn.fnameescape(driver),
+  }, { env = { IPYNB_PEEK_TYPING_JOB = job } })
+  return {
+    wait = function()
+      -- past the deadline wait() kills the child and reports code 124
+      local done = child:wait(math.max(deadline - vim.uv.hrtime() / 1e6, 1))
+      local ok, run = pcall(function()
+        return vim.json.decode(table.concat(vim.fn.readfile(result), "\n"))
+      end)
+      vim.fn.delete(job)
+      vim.fn.delete(result)
+      local status = done.code == 124 and "timed out"
+        or done.code ~= 0 and ("exited with code " .. done.code)
+        or ("left no result: " .. tostring(run))
+      assert(done.code == 0 and ok, ("typing run %s\n%s"):format(status, done.stderr or ""))
+      return run
+    end,
+  }
+end
+
+local function fired(state, event)
+  return vim.tbl_contains(state.events, event)
+end
+
+describe("cells.attach", function()
+  local notebook = {
+    "# %%",
+    "x = 1",
+    "",
+    "# %% [markdown]",
+    "# Notes",
+    "",
+    "# %%",
+    "# ",
+    "y = 2",
+    "",
+    "# %%",
+  }
+  local leader_rows = { "# %%", "# ", "", "# %%", "# ", "y = 2" }
+  local add_row_above = "vim.api.nvim_buf_set_lines(0, 0, 0, false, { 'import os' })"
+  local add_row_below = "vim.api.nvim_buf_set_lines(0, -1, -1, false, { 'z = 3' })"
+  -- each run takes a second of idle cycles, so all of them type at once
+  local runs = {
+    o_code = typing(notebook, { 11, 0 }, { "o", "z", "<Esc>", "u" }),
+    o_markdown = typing(notebook, { 4, 0 }, { "o", "z" }),
+    o_raw = typing({ "# %% [raw]", "# text" }, { 1, 0 }, { "o", "z" }),
+    O_markdown = typing(notebook, { 7, 0 }, { "O", "z" }),
+    O_code = typing(notebook, { 4, 0 }, { "O", "z", "<Esc>", "u" }),
+    O_first = typing(notebook, { 1, 0 }, { "O", "z" }),
+    enter = typing(notebook, { 2, 0 }, { "o", "#", " ", "%", "%", "<CR>", "z", "<Esc>", "u" }),
+    enter_markdown = typing(
+      notebook,
+      { 2, 0 },
+      vim.list_extend(vim.list_extend({ "o" }, vim.split("# %% [markdown]", "")), { "<CR>", "z" })
+    ),
+    o_comment = typing(notebook, { 5, 0 }, { "o", "z" }),
+    O_comment = typing(notebook, { 5, 0 }, { "O", "z" }),
+    A_leader = typing(notebook, { 8, 0 }, { "A", "z" }),
+    hash = typing(notebook, { 11, 0 }, { "o", "#", " ", "z" }),
+    added_above = typing(leader_rows, { 5, 0 }, { "A", { lua = add_row_above }, "z" }),
+    added_below = typing(leader_rows, { 3, 0 }, { "A", "#", " ", { lua = add_row_below }, "z" }),
+    chunked = typing(notebook, { 7, 0 }, { "A", "<CR>z" }),
+    put = typing(leader_rows, { 2, 0 }, { "yy", "j", "p", "i", "z" }),
+  }
+
+  it("opens an empty row under a code marker, takes code as code and undoes in one step", function()
+    local run = runs.o_code.wait()
+    assert.are.same(notebook, run.before.lines)
+    assert.is_true(fired(run.before, "CursorMoved"))
+    local opened = run.after[1]
+    assert.is_true(fired(opened, "InsertEnter"))
+    assert.are.equal("i", opened.mode)
+    assert.are.equal("", opened.lines[12])
+    assert.are.same({ 12, 0 }, opened.cursor)
+    assert.are.equal("z", run.after[2].lines[12])
+    assert.are.same({ cur = 1, last = 1 }, run.after[3].undo)
+    assert.are.same(notebook, run.after[4].lines)
+  end)
+
+  it("keeps the leader under a markdown or raw marker", function()
+    local run, raw = runs.o_markdown.wait(), runs.o_raw.wait()
+    local opened = run.after[1]
+    assert.is_true(fired(opened, "InsertEnter"))
+    assert.are.same({ "# %% [markdown]", "# ", "# Notes" }, vim.list_slice(opened.lines, 4, 6))
+    assert.are.same({ 5, 2 }, opened.cursor)
+    assert.are.equal("# z", run.after[2].lines[5])
+
+    assert.is_true(fired(raw.after[1], "InsertEnter"))
+    assert.are.same({ "# %% [raw]", "# ", "# text" }, raw.after[1].lines)
+    assert.are.equal("# z", raw.after[2].lines[2])
+  end)
+
+  it("keeps the leader with O above a marker when the cell above is markdown", function()
+    local run = runs.O_markdown.wait()
+    local opened = run.after[1]
+    assert.is_true(fired(opened, "InsertEnter"))
+    assert.are.same({ "", "# ", "# %%", "# " }, vim.list_slice(opened.lines, 6, 9))
+    assert.are.same({ 7, 2 }, opened.cursor)
+    assert.are.equal("# z", run.after[2].lines[7])
+  end)
+
+  it("opens an empty row with O above a marker when the cell above is code or there is none", function()
+    local run, first = runs.O_code.wait(), runs.O_first.wait()
+    local opened = run.after[1]
+    assert.is_true(fired(opened, "InsertEnter"))
+    assert.are.same({ "", "", "# %% [markdown]", "# Notes" }, vim.list_slice(opened.lines, 3, 6))
+    assert.are.same({ 4, 0 }, opened.cursor)
+    assert.are.equal("z", run.after[2].lines[4])
+    assert.are.same({ cur = 1, last = 1 }, run.after[3].undo)
+    assert.are.same(notebook, run.after[4].lines)
+
+    assert.is_true(fired(first.after[1], "InsertEnter"))
+    assert.are.same({ "", "# %%", "x = 1" }, vim.list_slice(first.after[1].lines, 1, 3))
+    assert.are.same({ 1, 0 }, first.after[1].cursor)
+    assert.are.equal("z", first.after[2].lines[1])
+  end)
+
+  it("opens an empty row on Enter after a marker typed in Insert mode", function()
+    local run = runs.enter.wait()
+    assert.are.equal("# %%", run.after[5].lines[3])
+    local split = run.after[6]
+    assert.is_true(fired(split, "CursorMovedI"))
+    assert.is_true(fired(split, "TextChangedI"))
+    assert.is_false(fired(split, "InsertEnter"))
+    assert.are.same({ "# %%", "", "" }, vim.list_slice(split.lines, 3, 5))
+    assert.are.same({ 4, 0 }, split.cursor)
+    assert.are.equal("z", run.after[7].lines[4])
+    assert.are.same({ cur = 1, last = 1 }, run.after[8].undo)
+    assert.are.same(notebook, run.after[9].lines)
+  end)
+
+  it("keeps the leader on Enter after a markdown marker typed in Insert mode", function()
+    local run = runs.enter_markdown.wait()
+    assert.are.equal("# %% [markdown]", run.after[16].lines[3])
+    local split = run.after[17]
+    assert.is_true(fired(split, "CursorMovedI"))
+    assert.is_false(fired(split, "InsertEnter"))
+    assert.are.same({ "# %% [markdown]", "# ", "" }, vim.list_slice(split.lines, 3, 5))
+    assert.are.same({ 4, 2 }, split.cursor)
+    assert.are.equal("# z", run.after[18].lines[4])
+  end)
+
+  it("keeps continuing an ordinary comment with o and O", function()
+    local below, above = runs.o_comment.wait(), runs.O_comment.wait()
+    assert.is_true(fired(below.after[1], "InsertEnter"))
+    assert.are.equal("# ", below.after[1].lines[6])
+    assert.are.same({ 6, 2 }, below.after[1].cursor)
+    assert.are.equal("# z", below.after[2].lines[6])
+
+    -- O on the row under a marker opens from the comment, not the marker
+    assert.is_true(fired(above.after[1], "InsertEnter"))
+    assert.are.same({ "# %% [markdown]", "# ", "# Notes" }, vim.list_slice(above.after[1].lines, 4, 6))
+    assert.are.equal("# z", above.after[2].lines[5])
+  end)
+
+  it("keeps a leader row that was already there", function()
+    local run = runs.A_leader.wait()
+    assert.is_true(fired(run.after[1], "InsertEnter"))
+    assert.are.equal("# ", run.after[1].lines[8])
+    assert.are.equal("# z", run.after[2].lines[8])
+  end)
+
+  it("keeps a # typed by hand on the first row of a cell", function()
+    local run = runs.hash.wait()
+    assert.are.equal("", run.after[1].lines[12])
+    assert.is_true(fired(run.after[2], "CursorMovedI"))
+    assert.are.equal("#", run.after[2].lines[12])
+    assert.are.equal("# ", run.after[3].lines[12])
+    assert.are.equal("# z", run.after[4].lines[12])
+  end)
+
+  it("keeps a leader row when a row is added elsewhere while typing in it", function()
+    local above, below = runs.added_above.wait(), runs.added_below.wait()
+    assert.are.same(leader_rows, above.before.lines)
+    -- the cursor moves down one row, as it does after o from the marker now above
+    local moved = above.after[2]
+    assert.is_true(fired(moved, "CursorMovedI"))
+    assert.are.same(vim.list_extend({ "import os" }, leader_rows), moved.lines)
+    assert.are.same({ 6, 2 }, moved.cursor)
+    assert.are.equal("# z", above.after[3].lines[6])
+
+    -- the cursor stays, as it does after O from the marker below
+    assert.are.equal("# ", below.after[3].lines[3])
+    local stayed = below.after[4]
+    assert.is_true(fired(stayed, "TextChangedI"))
+    assert.are.same({ "# %%", "# ", "# ", "# %%", "# ", "y = 2", "z = 3" }, stayed.lines)
+    assert.are.same({ 3, 2 }, stayed.cursor)
+    assert.are.equal("# z", below.after[5].lines[3])
+  end)
+
+  it("keeps a leader row put above a marker when Insert mode starts on it", function()
+    local run = runs.put.wait()
+    assert.are.same({ "", "# ", "# %%" }, vim.list_slice(run.after[3].lines, 3, 5))
+    assert.are.same({ 4, 0 }, run.after[3].cursor)
+    assert.is_true(fired(run.after[4], "InsertEnter"))
+    assert.are.equal("# ", run.after[4].lines[4])
+    assert.are.equal("z# ", run.after[5].lines[4])
+  end)
+
+  it("at worst keeps the leader when Enter and the next key arrive in one chunk", function()
+    -- no Insert-mode event fires between keys of one chunk
+    local lines = runs.chunked.wait().after[2].lines
+    assert.is_true(lines[8] == "z" or lines[8] == "# z", lines[8])
+    table.remove(lines, 8)
+    assert.are.same(notebook, lines)
+  end)
+
+  it("keeps one change listener per buffer across :e! and lets go of it on wipe", function()
+    local ipynb = require("ipynb-peek.ipynb")
+    ipynb.setup_autocmds()
+    local path = vim.fn.tempname() .. ".ipynb"
+    vim.fn.writefile({ ipynb.encode_notebook(ipynb.from_lines(notebook, {})) }, path)
+
+    local attach = vim.api.nvim_buf_attach
+    local listeners = {}
+    vim.api.nvim_buf_attach = function(buf, send, opts)
+      if not debug.getinfo(2, "S").source:find("ipynb-peek/cells.lua", 1, true) then
+        return attach(buf, send, opts)
+      end
+      local listener = { live = 0, detached = false }
+      table.insert(listeners, listener)
+      return attach(buf, send, {
+        on_lines = function(...)
+          local detach = opts.on_lines(...)
+          listener.detached = listener.detached or detach == true
+          listener.live = listener.live + (detach and 0 or 1)
+          return detach
+        end,
+        on_detach = function(...)
+          listener.detached = true
+          return opts.on_detach(...)
+        end,
+      })
+    end
+
+    local ok, err = pcall(function()
+      vim.cmd.edit(vim.fn.fnameescape(path))
+      local bufnr = vim.api.nvim_get_current_buf()
+      vim.cmd("edit!")
+      vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "import os" })
+      assert.are.same({ { live = 0, detached = true }, { live = 1, detached = false } }, listeners)
+      assert.are.equal(5, #vim.api.nvim_get_autocmds({ group = "IpynbPeekMarkerLeader", buffer = bufnr }))
+      vim.cmd("bwipeout! " .. bufnr)
+      assert.is_true(listeners[2].detached)
+    end)
+    vim.api.nvim_buf_attach = attach
+    vim.fn.delete(path)
+    assert(ok, err)
+  end)
+end)
