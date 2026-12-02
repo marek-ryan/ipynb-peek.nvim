@@ -87,6 +87,7 @@ require("ipynb-peek").setup({
     fill = false,            -- pad rows to the window width under IpynbPeekOutputBlock (see below)
     gap = 0,                 -- blank rows between a cell's last line and its block, in IpynbPeekOutputGap
     edge = false,            -- { text, hl_group } or function(info) closing every row on the right (see below)
+    margin = 0,              -- columns left free at the right of every block (see below)
   },
   keymaps = {
     open = "<leader>jo",
@@ -254,7 +255,8 @@ to see saved ones, and the buffer text and the saved file never change.
   Images are cached as files under
   `stdpath("cache")/ipynb-peek/images`, removed when the buffer is wiped or
   Neovim exits.
-- Lines wrap at word boundaries to the window's text width and re-wrap when the
+- Lines wrap at word boundaries to the window's text width, less `margin`, and
+  re-wrap when the
   window resizes. With the notebook in several windows, the current one sets
   the width, or the first one when the notebook is not current.
 - A block takes at most `max_lines` rows. Longer output keeps its first rows
@@ -305,6 +307,10 @@ to see saved ones, and the buffer text and the saved file never change.
   ```lua
   edge = { "│", "IpynbPeekOutputGutter" },
   ```
+- `margin` leaves that many columns free at the right of every block, such as
+  the last column when a scrollbar is drawn there. Blocks wrap, fill and place
+  their `edge` that much short of the window's text width: gap, header, text,
+  `... N more lines` and image rows alike.
 - Highlight groups are default links a colorscheme can override:
   `IpynbPeekOutput`, `IpynbPeekOutputGutter`, `IpynbPeekOutputStderr`,
   `IpynbPeekOutputError`, `IpynbPeekOutputHeading`, `IpynbPeekOutputCode`,

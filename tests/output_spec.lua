@@ -786,6 +786,28 @@ describe("output blocks in notebook buffers", function()
     vim.cmd("close")
   end)
 
+  it("leaves margin columns free at the right of every row", function()
+    output.setup({
+      margin = 1,
+      fill = true,
+      gap = 1,
+      max_lines = 3,
+      header = function(width)
+        return string.rep("-", width)
+      end,
+    })
+    nb_cells[2].outputs = { stream(string.rep("abcdefghij", 200) .. "\n" .. string.rep("x", 30) .. "\n") }
+    local bufnr = open_notebook(nb_cells)
+    local info = vim.fn.getwininfo(vim.api.nvim_get_current_win())[1]
+    local rows = blocks(bufnr)[6]
+    output.setup({ margin = 0, fill = false, gap = 0, max_lines = 12, header = false })
+    assert.are.equal(5, #rows)
+    for r, row in ipairs(rows) do
+      assert.are.equal(info.width - info.textoff - 1, vim.api.nvim_strwidth(row), "row " .. r)
+    end
+    assert.is_truthy(rows[5]:match("^│ %.%.%. "))
+  end)
+
   it("sizes the full output split by the rows its text wraps to", function()
     local cap = math.floor(vim.o.lines / 2)
     nb_cells[2].outputs = { stream(string.rep("abcdefghij", 2000)) }

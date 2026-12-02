@@ -114,6 +114,9 @@ M.config = {
     --- {info} has bufnr, cell (1-based) and row, the 1-based line the block
     --- hangs under. require("ipynb-peek.output").restyle(bufnr) asks again.
     edge = false,
+    --- Columns left free at the right of every block, e.g. for a scrollbar in
+    --- the window's last column.
+    margin = 0,
   },
 }
 

@@ -64,9 +64,11 @@ local opts = {
   fill = false,
   gap = 0,
   edge = false,
+  margin = 0,
 }
 local gutter, gutter_width = "│ ", 2
 local gap_rows = 0
+local margin = 0
 local open_hint = ":IpynbPeekOutputOpen"
 local buffers = {}
 local next_id = 0
@@ -717,7 +719,8 @@ local function image_rows(bufnr, width, keys, edge)
 end
 
 --- Text width of the current window if it shows {bufnr}, else of the first
---- window that does; virtual lines are shared by every window on the buffer.
+--- window that does, less the margin; virtual lines are shared by every window
+--- on the buffer.
 local function text_width(bufnr, fallback)
   local win = vim.api.nvim_get_current_win()
   if vim.api.nvim_win_get_buf(win) ~= bufnr then
@@ -727,7 +730,7 @@ local function text_width(bufnr, fallback)
     return fallback or FALLBACK_WIDTH
   end
   local info = vim.fn.getwininfo(win)[1]
-  return math.max(MIN_WIDTH, info.width - info.textoff - gutter_width)
+  return math.max(MIN_WIDTH, info.width - info.textoff - gutter_width - margin)
 end
 
 local function new_entry(nb_cell, id, previous)
@@ -1290,6 +1293,7 @@ function M.setup(user_opts, open_key)
   gutter = type(opts.gutter) == "string" and opts.gutter or "│ "
   gutter_width = vim.api.nvim_strwidth(gutter)
   gap_rows = math.max(0, math.floor(tonumber(opts.gap) or 0))
+  margin = math.max(0, math.floor(tonumber(opts.margin) or 0))
   open_hint = open_key or ":IpynbPeekOutputOpen"
   for bufnr, state in pairs(buffers) do
     for _, entry in ipairs(all_entries(state)) do
