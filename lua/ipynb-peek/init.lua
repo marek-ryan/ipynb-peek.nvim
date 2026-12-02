@@ -281,16 +281,22 @@ local function send_sync_payload(sess)
       source = cells.display_source_from_lines(lines, cell),
     })
   end
-  -- the server moves its cell indices with this sync; reports sent before it
-  -- did still name the old ones
-  local remaps = sess.synced_cells ~= nil and #parsed ~= sess.synced_cells
+  -- the server moves its cell indices with this sync; reports that reach us
+  -- before its cells_status may still name the old ones
+  local remap = sess.synced_cells ~= nil and #parsed ~= sess.synced_cells and { cells = #parsed } or nil
   sess.synced_cells = #parsed
-  if remaps then
-    sess.remaps = sess.remaps + 1
+  if remap then
+    table.insert(sess.remaps, remap)
   end
   sess.client:request("sync", { cells = live_cells }, function(decoded)
-    if remaps then
-      sess.remaps = sess.remaps - 1
+    -- the server answers after that cells_status; a sync that sent none
+    -- leaves nothing to place the held reports by
+    if remap and vim.tbl_contains(sess.remaps, remap) then
+      while table.remove(sess.remaps, 1) ~= remap do
+      end
+      if #sess.remaps == 0 then
+        sess.held = {}
+      end
     end
     if not decoded.ok then
       say(sess, "sync error: " .. tostring(decoded.error), vim.log.levels.ERROR)
@@ -1303,6 +1309,61 @@ local function ask_input(sess, request)
   end
 end
 
+local function take_cell_status(sess, decoded)
+  local was_busy = sess.runtime:is_busy(decoded.index)
+  sess.runtime:set_cell(decoded)
+  apply_cell_status(sess, decoded)
+  repaint_statuses_later(sess)
+  if sess.runtime:is_busy(decoded.index) ~= was_busy then
+    output.running_changed(sess.bufnr)
+  end
+  if decoded.status == "idle" then
+    settle_waiter(sess, decoded)
+  end
+end
+
+--- Index of the cell a held report belongs to: the one `list` gives its
+--- execution count, else its own.
+local function held_index(report, list)
+  local count, found = report.execution_count, nil
+  for _, info in ipairs(type(count) == "number" and list or {}) do
+    if type(info) == "table" and info.execution_count == count then
+      if info.index == report.index then
+        return report.index
+      end
+      found = found == nil and info.index or false
+    end
+  end
+  return found or report.index
+end
+
+--- Applies the reports held while the server moved its cell indices, now that
+--- `list`, its statuses after the move, has come. A held status that ended a
+--- run `list` still shows busy came after the list was taken.
+local function release_held(sess, list)
+  local held, last = sess.held, {}
+  sess.held = {}
+  for _, report in ipairs(held) do
+    report.index = held_index(report, list)
+    if report.type == "cell_outputs" then
+      ipynb.update_cell_outputs(sess.bufnr, report.index, report.execution_count, report.outputs)
+    elseif type(report.index) == "number" then
+      last[report.index] = report
+    end
+  end
+  for _, info in ipairs(list) do
+    local report = type(info) == "table" and last[info.index]
+    if
+      report
+      and report.status == "idle"
+      and info.status == "busy"
+      and report.execution_count == info.execution_count
+    then
+      take_cell_status(sess, report)
+    end
+  end
+end
+
 local function handle_event(sess, decoded)
   local bufnr = sess.bufnr
   if type(decoded) ~= "table" or not vim.api.nvim_buf_is_valid(bufnr) then
@@ -1321,10 +1382,9 @@ local function handle_event(sess, decoded)
     open_file_at(decoded.path, decoded.line)
   elseif etype == "kernel" then
     sess.runtime:set_kernel(decoded)
-  elseif (etype == "cell_outputs" or etype == "cell_status") and (sync_if_moved(sess) or sess.remaps > 0) then
-    -- dropped: its index may be from before the server's remap, and the
-    -- cells_status that sync sends restores every status
-    return
+  elseif (etype == "cell_outputs" or etype == "cell_status") and (sync_if_moved(sess) or #sess.remaps > 0) then
+    -- held: its index may be from before the server's remap
+    table.insert(sess.held, decoded)
   elseif etype == "cell_outputs" then
     ipynb.update_cell_outputs(bufnr, decoded.index, decoded.execution_count, decoded.outputs)
   elseif etype == "dag_status" then
@@ -1332,21 +1392,19 @@ local function handle_event(sess, decoded)
     refresh_all_statuses(sess)
     repaint_statuses_later(sess)
   elseif etype == "cell_status" and type(decoded.index) == "number" then
-    local was_busy = sess.runtime:is_busy(decoded.index)
-    sess.runtime:set_cell(decoded)
-    apply_cell_status(sess, decoded)
-    repaint_statuses_later(sess)
-    if sess.runtime:is_busy(decoded.index) ~= was_busy then
-      output.running_changed(bufnr)
-    end
-    if decoded.status == "idle" then
-      settle_waiter(sess, decoded)
-    end
+    take_cell_status(sess, decoded)
   elseif etype == "cells_status" and type(decoded.cells) == "table" then
     sess.runtime:set_all(decoded.cells)
     apply_cells_status(sess, decoded.cells)
     repaint_statuses_later(sess)
     output.running_changed(bufnr)
+    -- the remapping sync's own list: reports after it carry the new indices
+    if sess.remaps[1] and sess.remaps[1].cells == #decoded.cells then
+      table.remove(sess.remaps, 1)
+      if #sess.remaps == 0 then
+        release_held(sess, decoded.cells)
+      end
+    end
     settle_waiter_from_all(sess, decoded.cells)
   elseif etype == "input_request" then
     ask_input(sess, decoded)

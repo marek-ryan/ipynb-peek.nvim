@@ -1993,6 +1993,51 @@ describe("reports of a running cell while cells are added", function()
     assert.are.same({ 2, 1 }, { nb.cells[2].execution_count, #nb.cells[2].outputs })
   end)
 
+  local function running_with_cell_added(lines, cursor, first, added)
+    local bufnr = make_buffer(lines, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    vim.api.nvim_win_set_cursor(0, cursor)
+    M.run_cell()
+    requests = {}
+    vim.api.nvim_buf_set_lines(bufnr, first, first, false, added)
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
+    return bufnr
+  end
+
+  it("keeps the last outputs a cell sends after the server's cells_status", function()
+    local bufnr = running_with_cell_added({ "# %%", "x = 1", "# %%", "print(0)" }, { 4, 0 }, 4, { "# %%", "" })
+    last_start_opts.on_event({
+      type = "cells_status",
+      cells = { { index = 0 }, { index = 1, status = "busy", execution_count = 2 }, { index = 2 } },
+    })
+    stream(1, "0\n")
+    last_start_opts.on_event({ type = "cell_status", index = 1, status = "idle", execution_count = 2 })
+    sent_syncs()[1].cb({ ok = true })
+
+    local nb = vim.json.decode(ipynb.buffer_to_json(bufnr))
+    assert.are.same({ 2, 1 }, { nb.cells[2].execution_count, #nb.cells[2].outputs })
+    assert.is_false(session.get(bufnr).runtime:is_busy(1))
+  end)
+
+  it("puts reports sent before the server's cells_status on the cell with their count", function()
+    local bufnr = running_with_cell_added({ "# %%", "print(0)" }, { 2, 0 }, 0, { "# %%", "x = 'NEW'" })
+    -- the outputs went out before the server moved the cell, its idle status
+    -- after, both before the server's list, which still shows it busy
+    stream(0, "0\n")
+    last_start_opts.on_event({ type = "cell_status", index = 1, status = "idle", execution_count = 2 })
+    last_start_opts.on_event({
+      type = "cells_status",
+      cells = { { index = 0, status = "idle" }, { index = 1, status = "busy", execution_count = 2 } },
+    })
+    sent_syncs()[1].cb({ ok = true })
+
+    local nb = vim.json.decode(ipynb.buffer_to_json(bufnr))
+    assert.are.same({ vim.NIL, 0 }, { nb.cells[1].execution_count, #nb.cells[1].outputs })
+    assert.are.same({ 2, 1 }, { nb.cells[2].execution_count, #nb.cells[2].outputs })
+    assert.is_false(session.get(bufnr).runtime:is_busy(1))
+  end)
+
   it("syncs at once when an edit changes the number of cells", function()
     new_client = real_client.new
     local bufnr = make_buffer({ "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
