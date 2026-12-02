@@ -298,7 +298,7 @@ end
 
 --- Only the first `positional` entries of `prev_cells` can match by position.
 local function reconcile_cells(parsed, sources, prev_cells, positional)
-  local matched, used_prev, anchor = {}, {}, {}
+  local matched, used_prev, anchor, at = {}, {}, {}, {}
   -- A blank row closing the buffer may be the separator of a cell moved there
   -- with it, so the last cell also matches without it.
   local alt = {}
@@ -347,6 +347,7 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
       matched[i] = prev
       used_prev[i] = true
       anchor[i] = i
+      at[i] = i
     end
   end
 
@@ -363,6 +364,7 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
         matched[i] = prev_cells[j]
         used_prev[j] = true
         anchor[i] = j
+        at[i] = j
       end
     end
   end
@@ -387,19 +389,50 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
       if j then
         matched[i] = prev_cells[j]
         used_prev[j] = true
+        at[i] = j
       end
     end
   end
 
-  -- Once cells were added or deleted, the stored cell at a position may be a
-  -- deleted one, so a cell nothing else matched gets a new entry.
   if #parsed == positional then
     for i, cell in ipairs(parsed) do
       local prev = prev_cells[i]
       if not matched[i] and not used_prev[i] and prev.cell_type == cell.cell_type then
         matched[i] = prev
         used_prev[i] = true
+        at[i] = i
       end
+    end
+  end
+
+  -- The cells left between two matched ones take the unused stored entries
+  -- between those in order when there are as many of each. With a different
+  -- number, one of those entries may be a deleted cell's, so they get new ones.
+  local lo, waiting = 0, {}
+  for i = 1, #parsed + 1 do
+    local hi = i > #parsed and positional + 1 or at[i]
+    if hi and hi <= positional + 1 then
+      local free = {}
+      for j = lo + 1, #waiting > 0 and hi - 1 or lo do
+        if not used_prev[j] then
+          free[#free + 1] = j
+          if #free > #waiting then
+            break
+          end
+        end
+      end
+      if #free == #waiting then
+        for n, w in ipairs(waiting) do
+          local prev = prev_cells[free[n]]
+          if prev.cell_type == parsed[w].cell_type then
+            matched[w] = prev
+            used_prev[free[n]] = true
+          end
+        end
+      end
+      lo, waiting = hi, {}
+    elseif not matched[i] then
+      waiting[#waiting + 1] = i
     end
   end
 

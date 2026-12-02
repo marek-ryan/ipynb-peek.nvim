@@ -926,6 +926,70 @@ describe("ipynb matching with identical and deleted cells", function()
   end)
 end)
 
+describe("ipynb matching with cells added or deleted elsewhere", function()
+  local cells = require("ipynb-peek.cells")
+
+  --- Ids the saved cells and the shown outputs take for {sources}, one
+  --- string per cell, with "NEW" for a new entry.
+  local function ids_for(stored, sources)
+    local nb_cells = {}
+    for i, item in ipairs(stored) do
+      nb_cells[i] = {
+        id = item[1],
+        cell_type = "code",
+        metadata = { custom = { keep = true } },
+        execution_count = i,
+        outputs = { { output_type = "stream", name = "stdout", text = { "OUT-" .. item[1] } } },
+        source = { item[2] },
+      }
+    end
+    local _, state = ipynb.to_lines({ cells = nb_cells })
+    local lines = {}
+    for i, source in ipairs(sources) do
+      vim.list_extend(lines, i > 1 and { "", "# %%" } or { "# %%" })
+      vim.list_extend(lines, vim.split(source, "\n"))
+    end
+    local function tag(id)
+      return state.cells[1] and vim.iter(state.cells):any(function(c)
+        return c.id == id
+      end) and id or "NEW"
+    end
+    local saved, shown = {}, {}
+    for i, cell in ipairs(ipynb.from_lines(lines, state).cells) do
+      saved[i] = tag(cell.id)
+      if saved[i] ~= "NEW" then
+        assert.are.same({ keep = true }, cell.metadata.custom)
+        assert.are.equal("OUT-" .. cell.id, table.concat(cell.outputs[1].text))
+      end
+    end
+    local parsed = cells.parse_lines(lines)
+    local display = {}
+    for i, cell in ipairs(parsed) do
+      display[i] = cells.display_source_from_lines(lines, cell)
+    end
+    for i, entry in pairs(ipynb.match_cells(state, parsed, display)) do
+      shown[i] = entry.id
+    end
+    for i = 1, #saved do
+      shown[i] = shown[i] or "NEW"
+    end
+    assert.are.same(saved, shown)
+    return saved
+  end
+
+  local abcd = { { "A", "import numpy as np" }, { "B", "df = load('data.csv')\ndf.head()" }, { "C", "plot(df)" }, { "D", "summary(df)" } }
+  local rewritten = "for row in rows:\n    total += row.value"
+
+  it("keeps a rewritten cell's entry when a cell was added or deleted elsewhere", function()
+    local base = { "import numpy as np", rewritten, "plot(df)", "summary(df)" }
+    assert.are.same({ "A", "B", "C", "D", "NEW" }, ids_for(abcd, vim.list_extend(vim.deepcopy(base), { "e = 5" })))
+    assert.are.same({ "A", "B", "C" }, ids_for(abcd, { base[1], base[2], base[3] }))
+    assert.are.same({ "NEW", "A", "B", "C", "D" }, ids_for(abcd, vim.list_extend({ "e = 5" }, base)))
+    -- one cell for two stored entries: either may be the deleted one
+    assert.are.same({ "A", "NEW", "D" }, ids_for(abcd, { base[1], rewritten, "summary(df)" }))
+  end)
+end)
+
 describe("ipynb cell metadata the marker shows", function()
   local path, bufnr, original
 
