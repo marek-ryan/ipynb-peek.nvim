@@ -296,6 +296,26 @@ describe("M.run_cell_and_advance", function()
     assert.is_truthy(notifications[#notifications]:find("not a code cell", 1, true))
   end)
 
+  it("sends no empty code cell to the kernel", function()
+    make_buffer({ "# %%", "a = 1", "# %%", "", "# %%", "b = 2" }, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    requests = {}
+
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    M.run_cell()
+    M.run_cell_and_advance()
+    assert.are.same({}, requests)
+    assert.are.equal(6, vim.api.nvim_win_get_cursor(0)[1])
+
+    M.run_all()
+    assert.are.same({ "execute", 0 }, { requests[1].cmd, requests[1].fields.index })
+    requests[1].cb({ ok = true })
+    last_start_opts.on_event({ type = "cell_status", index = 0, status = "idle", execution_count = 1 })
+    assert.are.equal(2, #requests)
+    assert.are.same({ 2, "b = 2" }, { requests[2].fields.index, requests[2].fields.code })
+  end)
+
   it("stops run all at a cell the kernel aborted", function()
     make_buffer({ "# %%", "a = 1", "# %%", "b = 2" }, vim.fn.tempname() .. ".ipynb")
     M.open()

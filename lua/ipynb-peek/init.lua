@@ -448,6 +448,13 @@ function M.run_cell(advance)
     vim.notify("[ipynb-peek] current cell is not a code cell", vim.log.levels.WARN)
     return
   end
+  -- an empty cell runs nothing and keeps no count, as in Jupyter
+  if cells.source_from_lines(lines, cell):match("^%s*$") then
+    if advance then
+      advance_from(win, bufnr, parsed, lines, index)
+    end
+    return
+  end
   local anchor = anchor_cell(bufnr, cell)
   local accepted = with_session(bufnr, function(sess)
     local current, source = anchored_cell(bufnr, anchor)
@@ -609,8 +616,8 @@ local function step_queue(sess, queue, position, generation, label)
     return
   end
   local index, source = anchored_cell(sess.bufnr, entry.anchor)
-  if index == nil then
-    -- deleted since the run was asked for
+  if index == nil or source:match("^%s*$") then
+    -- deleted since the run was asked for, or empty
     step_queue(sess, queue, position + 1, generation, label)
     return
   end
