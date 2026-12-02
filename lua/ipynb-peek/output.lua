@@ -572,8 +572,8 @@ function M.virt_lines(parts, width, max_lines, hint, follow, image_rows, edge)
     end
     local where = gap == 1 and #virt > 0 and "earlier" or "more"
     local text = string.format("... %d %s %s: %s", hidden, where, hidden == 1 and "line" or "lines", hint)
-    -- cut to the block, or the edge is pushed past the window
-    if edge and strwidth(text) > width then
+    -- cut to the block, or the edge or the window clips it mid-word
+    if strwidth(text) > width then
       text = M.wrap(text, width, 1)[1]
     end
     local row = { { gutter, band(HL.gutter) }, { text, band(HL.more) } }

@@ -234,7 +234,7 @@ describe("output.virt_lines", function()
   it("keeps the first rows and names the open key on the last row", function()
     local virt = output.virt_lines({ numbered(40) }, 20, 5, "<leader>jv")
     assert.are.same(
-      { "│ 1", "│ 2", "│ 3", "│ 4", "│ ... 36 more lines: <leader>jv" },
+      { "│ 1", "│ 2", "│ 3", "│ 4", "│ ... 36 more lines:" },
       vim.tbl_map(row_text, virt)
     )
     assert.are.equal("IpynbPeekOutputMore", virt[5][2][2])
@@ -244,7 +244,7 @@ describe("output.virt_lines", function()
   it("keeps the last rows of an error under a row counting the earlier ones", function()
     local virt = output.virt_lines({ numbered(30, "error") }, 20, 5, "x")
     assert.are.same(
-      { "│ ... 26 earlier lines: x", "│ 27", "│ 28", "│ 29", "│ 30" },
+      { "│ ... 26 earlier", "│ 27", "│ 28", "│ 29", "│ 30" },
       vim.tbl_map(row_text, virt)
     )
     assert.are.equal("IpynbPeekOutputMore", virt[1][2][2])
@@ -271,12 +271,12 @@ describe("output.virt_lines", function()
   it("keeps the last rows of the whole block when following", function()
     local virt = output.virt_lines({ numbered(3), numbered(30) }, 20, 5, "x", true)
     assert.are.same(
-      { "│ ... 29 earlier lines: x", "│ 27", "│ 28", "│ 29", "│ 30" },
+      { "│ ... 29 earlier", "│ 27", "│ 28", "│ 29", "│ 30" },
       vim.tbl_map(row_text, virt)
     )
     virt = output.virt_lines({ numbered(30), numbered(2) }, 20, 5, "x", true)
     assert.are.same(
-      { "│ ... 28 earlier lines: x", "│ 29", "│ 30", "│ 1", "│ 2" },
+      { "│ ... 28 earlier", "│ 29", "│ 30", "│ 1", "│ 2" },
       vim.tbl_map(row_text, virt)
     )
     assert.are.same(
@@ -760,7 +760,7 @@ describe("output.virt_lines with inline images", function()
     local virt = output.virt_lines({ text, picture }, 20, 3, "x", false, image_rows)
     assert.are.same({ "│ 1", "│ 2", "│ ... 3 more lines: x", "│ img1", "│ img2" }, vim.tbl_map(row_text, virt))
     virt = output.virt_lines({ text, picture }, 20, 3, "x", true, image_rows)
-    assert.are.same({ "│ ... 3 earlier lines: x", "│ 4", "│ 5", "│ img1", "│ img2" }, vim.tbl_map(row_text, virt))
+    assert.are.same({ "│ ... 3 earlier lines:", "│ 4", "│ 5", "│ img1", "│ img2" }, vim.tbl_map(row_text, virt))
     virt = output.virt_lines({ picture, text }, 20, 3, "x", true, image_rows)
     assert.are.same({ "│ img1", "│ img2", "│ ... 3 more lines: x", "│ 4", "│ 5" }, vim.tbl_map(row_text, virt))
     virt = output.virt_lines({ picture }, 20, 3, "x", false, function() end)
@@ -1160,8 +1160,22 @@ describe("output block edge", function()
       assert.are.equal(22, vim.api.nvim_strwidth(row_text(line)), "row " .. r)
     end
     assert.are.equal("│ ... 2 more lines:  │", row_text(virt[3]))
-    -- without an edge the row keeps its whole text, as before
-    assert.are.equal("│ ... 2 more lines: <leader>io", row_text(output.virt_lines(parts, 19, 3, "<leader>io")[3]))
+    assert.are.equal("│ ... 2 more lines:", row_text(output.virt_lines(parts, 19, 3, "<leader>io")[3]))
+  end)
+
+  it("cuts the more row to a narrow block without an edge too", function()
+    local lines = {}
+    for i = 1, 500 do
+      lines[i] = { "line " .. i, "IpynbPeekOutput" }
+    end
+    for cap = 1, 3 do
+      for _, follow in ipairs({ false, true }) do
+        local virt = output.virt_lines({ { lines = lines } }, 20, cap, ":IpynbPeekOutputOpen", follow)
+        for r, line in ipairs(virt) do
+          assert.is_true(vim.api.nvim_strwidth(row_text(line)) <= 22, ("cap %d row %d"):format(cap, r))
+        end
+      end
+    end
   end)
 end)
 
