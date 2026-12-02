@@ -421,8 +421,16 @@ end
 -- cell through edits instead of keeping its index
 local anchor_ns = vim.api.nvim_create_namespace("ipynb-peek-run")
 
+--- The mark spans the row's line break, so deleting the row loses it and
+--- retyping the marker does not.
 local function anchor_cell(bufnr, cell)
-  return vim.api.nvim_buf_set_extmark(bufnr, anchor_ns, cell.start_line - 1, 0, { invalidate = true })
+  local row = cell.start_line - 1
+  return vim.api.nvim_buf_set_extmark(bufnr, anchor_ns, row, 0, {
+    end_row = row + 1,
+    end_col = 0,
+    invalidate = true,
+    strict = false,
+  })
 end
 
 local function drop_anchor(bufnr, anchor)
@@ -438,7 +446,7 @@ local function anchored_cell(bufnr, anchor)
     return nil
   end
   local mark = vim.api.nvim_buf_get_extmark_by_id(bufnr, anchor_ns, anchor, { details = true })
-  if mark[1] == nil or mark[2] ~= 0 or mark[3].invalid then
+  if mark[1] == nil or mark[3].invalid then
     return nil
   end
   local parsed, lines = cells.snapshot(bufnr)
