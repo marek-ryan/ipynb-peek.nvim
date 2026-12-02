@@ -77,9 +77,9 @@ function M.begin(bufnr)
     ready_queue = {},
     preview_on_ready = false,
     startup_timer = nil,
-    --- run all / run slice chain: cell index -> waiter, and the generation that
-    --- a new chain or a cancel bumps
-    run = { waiters = {}, generation = 0 },
+    --- run all / run slice chain: anchor of the running cell -> waiter, the
+    --- anchored queue, and the generation that a new chain or a cancel bumps
+    run = { waiters = {}, queue = {}, generation = 0 },
     --- key of the last cursor position sent to the preview
     last_cursor = nil,
     used = 0,

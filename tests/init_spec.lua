@@ -1789,3 +1789,89 @@ describe("a run asked for while the server starts", function()
     assert.is_truthy(notifications[#notifications]:find("deleted", 1, true))
   end)
 end)
+
+describe("run all while cells are added or deleted", function()
+  local orig_notify = vim.notify
+  local notifications
+
+  before_each(function()
+    M.close_all()
+    requests = {}
+    notifications = {}
+    vim.notify = function(msg)
+      table.insert(notifications, msg)
+    end
+  end)
+
+  after_each(function()
+    vim.notify = orig_notify
+    M.close_all()
+  end)
+
+  local function start(lines)
+    local bufnr = make_buffer(lines, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    requests = {}
+    M.run_all()
+    requests[1].cb({ ok = true })
+    return bufnr
+  end
+
+  -- an edit as the server sees it: the sync goes out and is answered
+  local function edit(bufnr, first, last, lines)
+    vim.api.nvim_buf_set_lines(bufnr, first, last, false, lines)
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = bufnr })
+    for _, r in ipairs(requests) do
+      if r.cmd == "sync" and not r.answered then
+        r.answered = true
+        r.cb({ ok = true })
+      end
+    end
+  end
+
+  local function idle(index)
+    last_start_opts.on_event({ type = "cell_status", index = index, status = "idle", has_error = false })
+  end
+
+  local function all_idle(count, done)
+    local list = {}
+    for i = 0, count - 1 do
+      list[i + 1] = { index = i, status = "idle", has_error = false, execution_count = i == done and 1 or vim.NIL }
+    end
+    last_start_opts.on_event({ type = "cells_status", cells = list })
+  end
+
+  it("goes on after a cell is added above the running one", function()
+    local bufnr = start({ "# %%", "A", "# %%", "B", "# %%", "C" })
+    edit(bufnr, 0, 0, { "# %%", "new" })
+    idle(1)
+    idle(2)
+    assert.are.same({ { 0, "A" }, { 2, "B" }, { 3, "C" } }, sent_executes())
+  end)
+
+  it("goes on when the running cell finished before the server moved it", function()
+    local bufnr = start({ "# %%", "A", "# %%", "B" })
+    vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "# %%", "new" })
+    idle(0)
+    all_idle(3, 1)
+    assert.are.same({ { 0, "A" }, { 2, "B" } }, sent_executes())
+  end)
+
+  it("skips a deleted cell and keeps each run on its own cell", function()
+    local bufnr = start({ "# %%", "A", "# %%", "B", "# %%", "C", "# %%", "D" })
+    edit(bufnr, 2, 4, {})
+    idle(0)
+    idle(1)
+    idle(2)
+    assert.are.same({ { 0, "A" }, { 1, "C" }, { 2, "D" } }, sent_executes())
+  end)
+
+  it("stops with a notice when the running cell is deleted", function()
+    local bufnr = start({ "# %%", "A", "# %%", "B" })
+    edit(bufnr, 0, 2, {})
+    all_idle(1)
+    assert.are.same({ { 0, "A" } }, sent_executes())
+    assert.is_truthy(notifications[#notifications]:find("run all stopped", 1, true))
+  end)
+end)

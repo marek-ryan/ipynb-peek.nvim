@@ -540,11 +540,19 @@ function M.jump_to_cell(target)
   end)
 end
 
+local function drop_chain(sess)
+  for _, entry in ipairs(sess.run.queue) do
+    drop_anchor(sess.bufnr, entry.anchor)
+  end
+  sess.run.queue = {}
+end
+
 local function cancel_run_all(sess, message)
   local run = sess.run
   local had_waiters = next(run.waiters) ~= nil
   run.generation = run.generation + 1
   run.waiters = {}
+  drop_chain(sess)
   if had_waiters and message then
     local text = labeled(sess, "run cancelled: " .. message)
     vim.schedule(function()
@@ -553,13 +561,15 @@ local function cancel_run_all(sess, message)
   end
 end
 
+--- Anchors the code cells at `indices`; each one's index and source are read
+--- again when its turn comes.
 local function build_exec_queue(bufnr, indices)
-  local parsed, lines = cells.snapshot(bufnr)
+  local parsed = cells.parse(bufnr)
   local queue = {}
   for _, idx in ipairs(indices) do
     local cell = parsed[idx + 1]
     if cell and cell.cell_type == "code" then
-      table.insert(queue, { index = idx, source = cells.source_from_lines(lines, cell) })
+      table.insert(queue, { anchor = anchor_cell(bufnr, cell) })
     end
   end
   return queue
@@ -572,36 +582,47 @@ local function step_queue(sess, queue, position, generation, label)
   end
   local entry = queue[position]
   if not entry then
+    drop_chain(sess)
+    return
+  end
+  local index, source = anchored_cell(sess.bufnr, entry.anchor)
+  if index == nil then
+    -- deleted since the run was asked for
+    step_queue(sess, queue, position + 1, generation, label)
     return
   end
 
-  run.waiters[entry.index] = function(status_info)
+  local waiter = { label = label }
+  waiter.done = function(status_info)
     if generation ~= run.generation then
       return
     end
     if status_info.has_error then
-      say(sess, label .. " stopped: cell " .. (entry.index + 1) .. " errored", vim.log.levels.WARN)
+      say(sess, label .. " stopped: cell " .. (status_info.index + 1) .. " errored", vim.log.levels.WARN)
+      drop_chain(sess)
       return
     end
     step_queue(sess, queue, position + 1, generation, label)
   end
+  run.waiters[entry.anchor] = waiter
 
-  sess.client:request("execute", { index = entry.index, code = entry.source }, function(decoded)
+  sess.client:request("execute", { index = index, code = source }, function(decoded)
     if decoded.ok then
+      waiter.sent = true
       return
     end
     if generation == run.generation then
-      run.waiters[entry.index] = nil
+      run.waiters[entry.anchor] = nil
+      drop_chain(sess)
     end
     say(sess, "execute error: " .. tostring(decoded.error), vim.log.levels.ERROR)
   end)
 end
 
-local function run_indices(sess, indices, label)
+local function start_chain(sess, queue, label)
   if not sess:is_current() then
     return
   end
-  local queue = build_exec_queue(sess.bufnr, indices)
   if #queue == 0 then
     vim.notify("[ipynb-peek] " .. label .. ": no code cells to run", vim.log.levels.INFO)
     return
@@ -609,7 +630,49 @@ local function run_indices(sess, indices, label)
   local run = sess.run
   run.generation = run.generation + 1
   run.waiters = {}
+  drop_chain(sess)
+  run.queue = queue
   step_queue(sess, queue, 1, run.generation, label)
+end
+
+local function run_indices(sess, indices, label)
+  if sess:is_current() then
+    start_chain(sess, build_exec_queue(sess.bufnr, indices), label)
+  end
+end
+
+--- Hands an idle report to the chain waiter of the cell now at its index.
+local function settle_waiter(sess, status_info)
+  for anchor, waiter in pairs(sess.run.waiters) do
+    if anchored_cell(sess.bufnr, anchor) == status_info.index then
+      sess.run.waiters[anchor] = nil
+      waiter.done(status_info)
+      return
+    end
+  end
+end
+
+--- The server reports every cell after each sync, under the new indices. A
+--- waiter whose cell finished while its index moved settles here, and one
+--- whose cell was deleted ends the chain.
+local function settle_waiter_from_all(sess, list)
+  for anchor, waiter in pairs(sess.run.waiters) do
+    if waiter.sent then
+      local index = anchored_cell(sess.bufnr, anchor)
+      if index == nil then
+        say(sess, waiter.label .. " stopped: its running cell was deleted", vim.log.levels.WARN)
+        cancel_run_all(sess)
+        return
+      end
+      for _, info in ipairs(list) do
+        if type(info) == "table" and info.index == index and info.status == "idle" then
+          sess.run.waiters[anchor] = nil
+          waiter.done(info)
+          return
+        end
+      end
+    end
+  end
 end
 
 function M.run_all()
@@ -624,9 +687,15 @@ function M.run_all()
       table.insert(indices, position - 1)
     end
   end
-  with_session(bufnr, function(sess)
-    run_indices(sess, indices, "run all")
+  local queue = build_exec_queue(bufnr, indices)
+  local accepted = with_session(bufnr, function(sess)
+    start_chain(sess, queue, "run all")
   end)
+  if not accepted then
+    for _, entry in ipairs(queue) do
+      drop_anchor(bufnr, entry.anchor)
+    end
+  end
 end
 
 local function current_code_cell_index(bufnr)
@@ -1161,17 +1230,15 @@ local function handle_event(sess, decoded)
     if sess.runtime:is_busy(decoded.index) ~= was_busy then
       output.running_changed(bufnr)
     end
-    local waiters = sess.run.waiters
-    local waiter = waiters[decoded.index]
-    if waiter and decoded.status == "idle" then
-      waiters[decoded.index] = nil
-      waiter(decoded)
+    if decoded.status == "idle" then
+      settle_waiter(sess, decoded)
     end
   elseif etype == "cells_status" and type(decoded.cells) == "table" then
     sess.runtime:set_all(decoded.cells)
     apply_cells_status(sess, decoded.cells)
     repaint_statuses_later(sess)
     output.running_changed(bufnr)
+    settle_waiter_from_all(sess, decoded.cells)
   end
 end
 
