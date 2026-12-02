@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -825,6 +826,53 @@ class TestStdioProtocol(unittest.TestCase):
         proc.stdin.close()
         proc.stdout.close()
         proc.stderr.close()
+
+
+class TestMalformedInput(unittest.TestCase):
+    def setUp(self):
+        self.events: list[dict] = []
+        self.session = server.NotebookSession(emit_fn=self.events.append)
+
+    def tearDown(self):
+        self.session.close()
+
+    def test_non_string_command_type_is_an_unknown_command(self):
+        for cmd in (["render"], {"a": 1}):
+            resp = self.session.dispatch({"type": cmd})
+            self.assertFalse(resp["ok"])
+            self.assertIn("unknown command", resp["error"])
+
+    def test_infinite_numbers_in_browser_actions_are_rejected(self):
+        self.assertIsNone(server._safe_int(float("inf")))
+        jump = {"action": "jump", "kind": "cell", "line": float("inf")}
+        self.assertTrue(self.session.handle_browser_action(jump)["ok"])
+        scroll = {"action": "scroll", "index": float("inf"), "line": 0, "ratio": 0.5}
+        resp = self.session.handle_browser_action(scroll)
+        self.assertEqual(resp, {"ok": False, "error": "invalid line position"})
+
+    def test_execute_rejects_an_index_far_past_the_cells(self):
+        self.session.cmd_render({"cells": [{"cell_type": "code", "source": "a"}]})
+        self.session._ensure_kernel = lambda: None
+        resp = self.session.dispatch({"type": "execute", "index": 200_000, "code": "1"})
+        self.assertFalse(resp["ok"])
+        self.assertEqual(len(self.session.cells), 1)
+
+    def test_stalled_connections_are_closed(self):
+        with mock.patch.object(server, "HTTP_TIMEOUT", 0.3, create=True):
+            httpd = server.start_http_server(self.session)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        port = self.session.port
+        partial_post = (
+            f"POST /action?token={self.session.token} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n"
+            "Content-Length: 100\r\n\r\n{"
+        )
+        for request in (b"", partial_post.encode()):
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+                sock.sendall(request)
+                while sock.recv(4096):
+                    pass
 
 
 if __name__ == "__main__":
