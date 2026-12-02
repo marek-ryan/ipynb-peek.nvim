@@ -253,10 +253,10 @@ function M.to_lines(nb)
   return lines, state
 end
 
-local function find_exact_unused(prev_cells, used_prev, cell_type, source, first, last)
+local function find_exact_unused(prev_cells, used_prev, cell_type, source, first, last, alt)
   for j = first, last do
     local prev = prev_cells[j]
-    if not used_prev[j] and prev.cell_type == cell_type and prev.source == source then
+    if not used_prev[j] and prev.cell_type == cell_type and (prev.source == source or (alt ~= nil and prev.source == alt)) then
       return j
     end
   end
@@ -299,6 +299,14 @@ end
 --- Only the first `positional` entries of `prev_cells` can match by position.
 local function reconcile_cells(parsed, sources, prev_cells, positional)
   local matched, used_prev, anchor = {}, {}, {}
+  -- A blank row closing the buffer may be the separator of a cell moved there
+  -- with it, so the last cell also matches without it.
+  local alt = {}
+  alt[#parsed] = #parsed > 0 and sources[#parsed]:match("^(.*)\n$") or nil
+
+  local function same_text(prev, i)
+    return prev.source == sources[i] or (alt[i] ~= nil and prev.source == alt[i])
+  end
 
   --- Range of stored entries between the exact matches around buffer cell i.
   local function between_anchors(i)
@@ -327,7 +335,7 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
     end
     if
       anchor[i + 1] == k + 2
-      or (not matched[i + 1] and not used_prev[k + 2] and next_prev.source == sources[i + 1])
+      or (not matched[i + 1] and not used_prev[k + 2] and same_text(next_prev, i + 1))
     then
       return k + 1
     end
@@ -335,7 +343,7 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
 
   for i, cell in ipairs(parsed) do
     local prev = i <= positional and prev_cells[i] or nil
-    if prev and prev.cell_type == cell.cell_type and prev.source == sources[i] then
+    if prev and prev.cell_type == cell.cell_type and same_text(prev, i) then
       matched[i] = prev
       used_prev[i] = true
       anchor[i] = i
@@ -349,8 +357,8 @@ local function reconcile_cells(parsed, sources, prev_cells, positional)
     if not matched[i] then
       local first, last = between_anchors(i)
       local j = between_neighbors(i)
-        or find_exact_unused(prev_cells, used_prev, cell.cell_type, sources[i], first, last)
-        or find_exact_unused(prev_cells, used_prev, cell.cell_type, sources[i], 1, #prev_cells)
+        or find_exact_unused(prev_cells, used_prev, cell.cell_type, sources[i], first, last, alt[i])
+        or find_exact_unused(prev_cells, used_prev, cell.cell_type, sources[i], 1, #prev_cells, alt[i])
       if j then
         matched[i] = prev_cells[j]
         used_prev[j] = true
@@ -411,11 +419,16 @@ end
 --- Matches the buffer's cells against the stored ones. `detached` cells (dropped
 --- from the buffer since the last save) come back on an exact match, e.g. when a
 --- cut cell is pasted elsewhere, or at the position they were dropped from with
---- similar text, e.g. after an undo.
+--- similar text, e.g. after an undo. When the last cell's stored text lacks
+--- only the blank row closing the buffer, its entry in `sources` drops it too.
 local function match_stored(state, parsed, sources)
   local kept = table_entries(state.cells)
   local pool = vim.list_extend(vim.list_extend({}, kept), table_entries(state.detached))
   local matched, used = reconcile_cells(parsed, sources, pool, #kept)
+  local last = matched[#parsed]
+  if last and type(last.source) == "string" and last.source .. "\n" == sources[#parsed] then
+    sources[#parsed] = last.source
+  end
   return matched, used, pool, kept
 end
 

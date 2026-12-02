@@ -510,6 +510,39 @@ describe("ipynb output reports after cell edits", function()
     assert.are.equal(original, save())
   end)
 
+  it("keeps a cell moved to the end with its blank separator row", function()
+    vim.api.nvim_buf_set_lines(bufnr, 0, 3, false, {})
+    vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { "# %%", "a = 1", "" })
+    local cells = require("ipynb-peek.cells")
+    local parsed, lines = cells.snapshot(bufnr)
+    local sources = {}
+    for i, cell in ipairs(parsed) do
+      sources[i] = cells.display_source_from_lines(lines, cell)
+    end
+    assert.are.equal("c0", ipynb.match_cells(vim.b[bufnr].ipynb_state, parsed, sources)[3].id)
+    report(1, 7, "b7\n")
+    assert_cells(save(), {
+      { "# Title", id = "m0" },
+      { "b = 2", outputs = { "b7\n" }, ec = 7, id = "c1" },
+      { "a = 1", outputs = { "a\n" }, ec = 1, id = "c0" },
+    })
+  end)
+
+  it("saves an unchanged notebook whose last cell ends in a newline byte for byte", function()
+    original = ipynb.encode_notebook({
+      nbformat = 4,
+      nbformat_minor = 5,
+      metadata = vim.empty_dict(),
+      cells = { code("c0", "a = 1", 1, "a\n"), code("c1", "b = 2\n", 2, "b\n") },
+    })
+    vim.fn.writefile(vim.split(original, "\n", { plain = true }), path, "b")
+    ipynb.read_buffer(bufnr, path)
+    assert.are.same({ "# %%", "a = 1", "", "# %%", "b = 2", "" }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+    assert.are.equal(original, save())
+    report(1, 2, "b\n")
+    assert.are.equal(original, save())
+  end)
+
   it("saves over a stored list that holds a non-table entry", function()
     local state = vim.b[bufnr].ipynb_state
     state.cells[2] = vim.NIL
