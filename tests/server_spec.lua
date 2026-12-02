@@ -142,3 +142,29 @@ describe("server.start with a Python that cannot run", function()
     assert.is_false(srv.ready)
   end)
 end)
+
+describe("server stderr", function()
+  it("shows every line but the kernel's routine log lines", function()
+    local fake = vim.fn.tempname() .. ".py"
+    vim.fn.writefile({
+      "import sys, time",
+      "sys.stderr.write('[IPKernelApp] WARNING | Kernel is running over TCP without encryption. All')",
+      "sys.stderr.flush(); time.sleep(0.2)",
+      "sys.stderr.write(' communication is sent in plain text\\n')",
+      "sys.stderr.write('[IPKernelApp] ERROR | KeyboardInterrupt caught in kernel.\\n')",
+      "sys.stderr.write('something broke')",
+    }, fake)
+    local shown = {}
+    local orig_notify = vim.notify
+    vim.notify = function(msg)
+      table.insert(shown, msg)
+    end
+    local srv = server.new()
+    assert.is_true(srv:start({ server_script = fake, python = vim.fn.exepath("python3") }))
+    vim.wait(5000, function()
+      return srv.job == nil and #shown > 0
+    end)
+    vim.notify = orig_notify
+    assert.are.same({ "[ipynb-peek] something broke" }, shown)
+  end)
+end)
