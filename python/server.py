@@ -40,6 +40,9 @@ LIVE_OUTPUTS_INTERVAL = 0.1
 # Every report carries all of a cell's outputs, so one that holds a lot is reported
 # less often, keeping each cell to about this many characters a second.
 LIVE_OUTPUTS_CHARS_PER_SECOND = 2_000_000
+# A running cell's preview waits this many times its last render between renders,
+# so a cell with many outputs keeps rendering to a small share of the time.
+PREVIEW_RENDER_SPACING = 4
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]")
 
 INSPECT_VARS_CODE = r"""
@@ -340,6 +343,11 @@ class NotebookSession:
         self._display_outputs: dict[str, list[dict[str, Any]]] = {}
         # Cells whose outputs Neovim has not seen yet, with when to report them.
         self._live_due: dict[int, float] = {}
+        # Cells whose preview is out of date, with when to render them, and what the
+        # last render took. Renders run outside self.lock; this lock keeps their order.
+        self._preview_due: dict[int, float] = {}
+        self._preview_cost: dict[int, float] = {}
+        self._render_lock = threading.Lock()
         self._clock = time.monotonic
         self._inspect_waiters: dict[str, tuple[threading.Event, list[str]]] = {}
 
@@ -410,19 +418,47 @@ class NotebookSession:
                 theme=self.theme_css,
             )
 
+    def _broadcast_full(self) -> None:
+        with self._render_lock:
+            self.broadcast_sse("full", self.render_notebook_html())
+
     def _broadcast_cell(self, idx: int) -> None:
-        with self.lock:
-            if not (0 <= idx < len(self.cells)):
-                return
+        """Render one cell for the preview; never called with self.lock held."""
+        with self._render_lock:
+            with self.lock:
+                if not (0 <= idx < len(self.cells)):
+                    return
+                cell = {**self.cells[idx], "index": idx}
+                cell["outputs"] = list(cell["outputs"])
+                stale = self.stale_map.get(idx)
+                active = self.active_index == idx
+                frames = self._frame_keys()
+            started = time.monotonic()
             frag = render.render_cell_html(
-                {**self.cells[idx], "index": idx},
-                self.stale_map.get(idx),
-                token=self.token,
-                active=(self.active_index == idx),
-                own_port=self.port,
-                live_outputs=self._frame_keys(),
+                cell, stale, token=self.token, active=active, own_port=self.port,
+                live_outputs=frames,
             )
-        self.broadcast_sse("cell", json.dumps({"index": idx, "html": frag}))
+            self._preview_cost[idx] = time.monotonic() - started
+            self.broadcast_sse("cell", json.dumps({"index": idx, "html": frag}))
+
+    def _queue_preview(self, idx: int, now: bool = False) -> None:
+        if now:
+            self._preview_due[idx] = -math.inf
+        elif idx not in self._preview_due:
+            spacing = PREVIEW_RENDER_SPACING * self._preview_cost.get(idx, 0.0)
+            self._preview_due[idx] = self._clock() + max(LIVE_OUTPUTS_INTERVAL, spacing)
+
+    def _flush_preview(self) -> float:
+        """Render cells that are due and return the seconds until the next one is."""
+        with self.lock:
+            now = self._clock()
+            due = [i for i, at in self._preview_due.items() if at <= now]
+            for idx in due:
+                del self._preview_due[idx]
+            wait = min(self._preview_due.values(), default=math.inf) - now
+        for idx in due:
+            self._broadcast_cell(idx)
+        return wait
 
     def _recompute_dag(self) -> set[int]:
         old_stale = dict(self.stale_map)
@@ -492,6 +528,7 @@ class NotebookSession:
         self.exec_state = new_exec
         self._live_outputs = {}
         self._live_due.clear()
+        self._preview_due.clear()
         self._recompute_dag()
 
     def cmd_render(self, msg: dict[str, Any]) -> dict[str, Any]:
@@ -525,7 +562,7 @@ class NotebookSession:
         self._emit_kernel_status()
         self._emit_all_statuses()
         self._emit_dag_status()
-        self.broadcast_sse("full", self.render_notebook_html())
+        self._broadcast_full()
         return {"ok": True}
 
     def cmd_sync(self, msg: dict[str, Any]) -> dict[str, Any]:
@@ -553,7 +590,7 @@ class NotebookSession:
 
         self._emit_dag_status()
         self._emit_all_statuses()
-        self.broadcast_sse("full", self.render_notebook_html())
+        self._broadcast_full()
         return {"ok": True}
 
     def _remap_running_indices(self, old_to_new: dict[int, int]) -> None:
@@ -567,6 +604,9 @@ class NotebookSession:
         self._pending_clear = {old_to_new[i] for i in self._pending_clear if i in old_to_new}
         self._live_due = {
             old_to_new[i]: due for i, due in self._live_due.items() if i in old_to_new
+        }
+        self._preview_due = {
+            old_to_new[i]: due for i, due in self._preview_due.items() if i in old_to_new
         }
 
     def cmd_cursor(self, msg: dict[str, Any]) -> dict[str, Any]:
@@ -742,6 +782,9 @@ class NotebookSession:
             dying = {info["index"] for info in running}
             self._report_live_outputs([i for i in self._live_due if i not in dying])
             self._live_due.clear()
+            # The loop that renders these is ending.
+            pending = [i for i in self._preview_due if i not in dying]
+            self._preview_due.clear()
             self._display_outputs.clear()
             waiters = list(self._inspect_waiters.values())
             self._inspect_waiters.clear()
@@ -795,6 +838,8 @@ class NotebookSession:
             )
             self.emit({"type": "cell_status", **status_payload})
             self._broadcast_cell(idx)
+        for idx in pending:
+            self._broadcast_cell(idx)
         self._emit_kernel_status()
 
     def _iopub_loop(self) -> None:
@@ -802,7 +847,7 @@ class NotebookSession:
             kc, km = self._kc, self._km
             if kc is None:
                 break
-            due_in = self._flush_live_outputs()
+            due_in = min(self._flush_live_outputs(), self._flush_preview())
             try:
                 msg = kc.get_iopub_msg(timeout=min(0.25, due_in))
             except queue.Empty:
@@ -894,7 +939,7 @@ class NotebookSession:
             run_info["start_time"] = time.monotonic()
             cell["status"] = "busy"
             self.emit({"type": "cell_status", **self._cell_status_payload(idx)})
-            self._broadcast_cell(idx)
+            self._queue_preview(idx, now=True)
             return
         if state != "idle":
             return
@@ -927,7 +972,7 @@ class NotebookSession:
         self.emit({"type": "cell_status", **status_payload})
         self._emit_dag_status()
         for cidx in changed_stale | {idx}:
-            self._broadcast_cell(cidx)
+            self._queue_preview(cidx, now=True)
 
     def _on_iopub_stream(self, idx: int, content: dict[str, Any]) -> None:
         self._flush_pending_clear(idx)
@@ -944,7 +989,7 @@ class NotebookSession:
         else:
             outputs.append({"output_type": "stream", "name": name, "text": _append_stream("", text)})
         self._queue_live_outputs(idx)
-        self._broadcast_cell(idx)
+        self._queue_preview(idx)
 
     def _on_iopub_rich(self, idx: int, msg_type: str, content: dict[str, Any]) -> None:
         self._flush_pending_clear(idx)
@@ -961,7 +1006,7 @@ class NotebookSession:
         if isinstance(display_id, str):
             self._track_display_output(display_id, entry)
         self._queue_live_outputs(idx)
-        self._broadcast_cell(idx)
+        self._queue_preview(idx)
 
     def _track_live_output(self, entry: dict[str, Any]) -> None:
         attached = {id(out) for cell in self.cells for out in cell["outputs"]}
@@ -1002,7 +1047,7 @@ class NotebookSession:
             # A cell that is not running has no idle event: its report goes out on the
             # timer, or when the cell sending the update finishes.
             self._queue_live_outputs(idx)
-            self._broadcast_cell(idx)
+            self._queue_preview(idx)
 
     def _on_iopub_error(self, idx: int, content: dict[str, Any]) -> None:
         self._flush_pending_clear(idx)
@@ -1016,7 +1061,7 @@ class NotebookSession:
             }
         )
         self._queue_live_outputs(idx)
-        self._broadcast_cell(idx)
+        self._queue_preview(idx)
 
     def _handle_iopub_msg(self, msg: dict[str, Any]) -> None:
         parent_id = (msg.get("parent_header") or {}).get("msg_id")
@@ -1063,14 +1108,14 @@ class NotebookSession:
                     self.cells[idx]["execution_count"] = ec
                     self.exec_count_to_cell[ec] = idx
                     self._queue_live_outputs(idx)
-                self._broadcast_cell(idx)
+                self._queue_preview(idx, now=True)
             elif msg_type == "clear_output":
                 if content.get("wait"):
                     self._pending_clear.add(idx)
                 else:
                     self.cells[idx]["outputs"] = []
                     self._queue_live_outputs(idx)
-                    self._broadcast_cell(idx)
+                    self._queue_preview(idx)
             elif msg_type == "stream":
                 self._on_iopub_stream(idx, content)
             elif msg_type in ("execute_result", "display_data"):
@@ -1132,7 +1177,7 @@ class NotebookSession:
             self._recompute_dag()
         self._emit_all_statuses()
         self._emit_dag_status()
-        self.broadcast_sse("full", self.render_notebook_html())
+        self._broadcast_full()
         return {"ok": True}
 
     def cmd_kernels(self, _msg: dict[str, Any]) -> dict[str, Any]:

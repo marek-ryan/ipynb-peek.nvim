@@ -355,8 +355,10 @@ class TestHTTPAndSecurity(unittest.TestCase):
         self.assertEqual([o["output_type"] for o in outputs], ["display_data", "stream"])
         self.assertEqual(outputs[0]["data"], {"text/markdown": "Hello **world**"})
         self.assertNotIn("transient", outputs[0])
-        # Within one interval: the preview updates now, nvim hears of it with the idle event
+        # Within one interval nvim hears of it with the idle event, the preview when due
         self.assertEqual(self._cell_outputs_events(), [])
+        self.session._clock = lambda: time.monotonic() + server.LIVE_OUTPUTS_INTERVAL
+        self.session._flush_preview()
         last_event, last_data = list(sse.queue)[-1]
         self.assertEqual(last_event, "cell")
         self.assertIn("<strong>world</strong>", json.loads(last_data)["html"])
@@ -510,6 +512,24 @@ class TestLiveOutputs(unittest.TestCase):
         )
         # the preview still shows the frame being written
         self.assertEqual(render.apply_carriage_returns(shown).split("\n")[-1], "par")
+
+    def test_preview_renders_a_burst_once_and_ends_on_the_final_state(self):
+        sse = self.session.add_sse_client()
+        with mock.patch.object(
+            server.render, "render_cell_html", wraps=server.render.render_cell_html
+        ) as renders:
+            self._start("m1", 0, 1)
+            for i in range(300):
+                self._iopub("m1", "display_data", data={"text/html": f"<p>{i}</p>"}, metadata={})
+            self.session._flush_preview()
+            self._tick(server.LIVE_OUTPUTS_INTERVAL)
+            self.session._flush_preview()
+            self._iopub("m1", "status", execution_state="idle")
+            self.session._flush_preview()
+        self.assertLessEqual(renders.call_count, 3)
+        self.assertEqual(self.session._preview_due, {})
+        cells = [json.loads(data) for event, data in list(sse.queue) if event == "cell"]
+        self.assertIn("<p>299</p>", cells[-1]["html"])
 
     def test_aborted_request_leaves_the_cell_as_it_was(self):
         session = self.session
