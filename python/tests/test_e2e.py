@@ -4,11 +4,37 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
+
+SERVER_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server.py")
+sys.path.insert(0, os.path.dirname(SERVER_PY))
+
+import server
+
+
+def _alive(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            state = fh.read().rsplit(")", 1)[1].split()[0]
+    except FileNotFoundError:
+        return False
+    return state not in ("Z", "X")
+
+
+def _write_hung_kernelspec(root: str, pidfile: str) -> None:
+    """A kernel that records its pid and never answers kernel_info."""
+    spec_dir = os.path.join(root, "kernels", "hung")
+    os.makedirs(spec_dir)
+    code = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(600)"
+    spec = {"argv": [sys.executable, "-c", code, pidfile], "display_name": "hung", "language": "python"}
+    with open(os.path.join(spec_dir, "kernel.json"), "w") as fh:
+        json.dump(spec, fh)
 
 
 def _has_ipykernel() -> bool:
@@ -234,6 +260,84 @@ class TestRealKernelE2E(unittest.TestCase):
         self.assertLessEqual(len(reports), elapsed / 0.1 + 2)
         assert final is not None
         self.assertEqual(final["outputs"][0]["text"], "".join(f"{i}\n" for i in range(20)))
+
+
+@unittest.skipUnless(
+    os.environ.get("IPYNB_PEEK_RUN_E2E") == "1",
+    "Set IPYNB_PEEK_RUN_E2E=1 (or run `make teste2e`) to run real ipykernel E2E tests",
+)
+@unittest.skipUnless(_has_ipykernel(), "jupyter_client and ipykernel are required")
+class TestKernelStartFailure(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.pidfile = os.path.join(self.tmpdir.name, "kernel.pid")
+        _write_hung_kernelspec(self.tmpdir.name, self.pidfile)
+        self.addCleanup(self._kill_hung_kernel)
+
+    def _recorded_pid(self) -> int | None:
+        try:
+            with open(self.pidfile) as fh:
+                return int(fh.read())
+        except (OSError, ValueError):
+            return None
+
+    def _kill_hung_kernel(self):
+        pid = self._recorded_pid()
+        if pid is not None and _alive(pid):
+            os.kill(pid, signal.SIGKILL)
+
+    def _kernel_pid(self) -> int:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            pid = self._recorded_pid()
+            if pid is not None:
+                return pid
+            time.sleep(0.05)
+        self.fail("the kernel process never started")
+
+    def _assert_stopped(self, pid: int):
+        deadline = time.monotonic() + 5
+        while _alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(_alive(pid), "the half-started kernel is still running")
+
+    def test_kernel_that_never_gets_ready_is_shut_down(self):
+        session = server.NotebookSession(emit_fn=lambda _e: None)
+        self.addCleanup(session.close)
+        session.kernel_name = "hung"
+        session.notebook_dir = self.tmpdir.name
+        with mock.patch.dict(os.environ, {"JUPYTER_PATH": self.tmpdir.name}):
+            with mock.patch.object(server, "KERNEL_READY_TIMEOUT", 2, create=True):
+                resp = session.dispatch({"type": "execute", "index": 0, "code": "1"})
+        self.assertFalse(resp["ok"])
+        self._assert_stopped(self._kernel_pid())
+
+    def test_sigterm_while_the_kernel_starts_stops_it(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-u", SERVER_PY],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            env={**os.environ, "JUPYTER_PATH": self.tmpdir.name},
+        )
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.stdin.close)
+        self.assertEqual(json.loads(proc.stdout.readline())["type"], "ready")
+        nb = {
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": {"kernelspec": {"name": "hung"}},
+            "cells": [{"cell_type": "code", "source": "1", "execution_count": None, "outputs": []}],
+        }
+        proc.stdin.write(json.dumps({"id": 1, "type": "render", "notebook": json.dumps(nb)}) + "\n")
+        proc.stdin.write(json.dumps({"id": 2, "type": "execute", "index": 0, "code": "1"}) + "\n")
+        proc.stdin.flush()
+        pid = self._kernel_pid()
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(timeout=10), 0)
+        self._assert_stopped(pid)
 
 
 if __name__ == "__main__":
