@@ -795,6 +795,99 @@ class TestLiveOutputs(unittest.TestCase):
         self.assertTrue(reported[-1]["outputs"][0]["text"].endswith("x\ny\nz\n"))
 
 
+class TestInputRequest(unittest.TestCase):
+    """input() reaches Neovim and the preview; the first answer goes to the kernel."""
+
+    def setUp(self):
+        self.events: list[dict] = []
+        self.session = server.NotebookSession(emit_fn=self.events.append)
+        self.session.cmd_render({"cells": [{"cell_type": "code", "source": "input()"}]})
+        self.session._kc = mock.Mock()
+        self.events.clear()
+        self.sse = self.session.add_sse_client()
+
+    def tearDown(self):
+        self.session._kc = None
+        self.session.close()
+
+    def _ask(self, request: str, parent: str = "run-1", password: bool = False):
+        self.session._handle_stdin_msg(
+            {
+                "msg_type": "input_request",
+                "header": {"msg_id": request},
+                "parent_header": {"msg_id": parent},
+                "content": {"prompt": "name? ", "password": password},
+            }
+        )
+
+    def _sse(self, event: str) -> list[dict]:
+        return [json.loads(data) for name, data in _drain(self.sse) if name == event]
+
+    def test_request_reaches_neovim_and_the_preview(self):
+        self._ask("req-1", password=True)
+        expected = {"request": "req-1", "prompt": "name? ", "password": True}
+        self.assertEqual([{"type": "input_request", **expected}], self.events)
+        self.assertEqual([expected], self._sse("stdin"))
+
+    def test_first_answer_wins_and_closes_both_prompts(self):
+        self._ask("req-1")
+        _drain(self.sse)
+        self.assertTrue(self.session.cmd_input({"value": "Ada", "request": "req-1"})["ok"])
+        late = self.session.handle_browser_action(
+            {"action": "stdin", "value": "Bob", "request": "req-1"}
+        )
+        self.assertFalse(late["ok"])
+        self.session._kc.input.assert_called_once_with("Ada")
+        self.assertIn({"type": "input_done", "request": "req-1"}, self.events)
+        self.assertEqual([{"request": "req-1", "done": True}], self._sse("stdin"))
+
+    def test_answer_meant_for_an_earlier_request_is_dropped(self):
+        self._ask("req-1")
+        self.assertTrue(self.session.handle_browser_action({"action": "stdin", "value": "Ada"})["ok"])
+        self._ask("req-2")
+        self.assertFalse(self.session.cmd_input({"value": "late", "request": "req-1"})["ok"])
+        self.assertTrue(self.session.cmd_input({"value": "Bob", "request": "req-2"})["ok"])
+        self.assertEqual([mock.call("Ada"), mock.call("Bob")], self.session._kc.input.call_args_list)
+
+    def test_canceled_prompt_answers_empty(self):
+        self._ask("req-1")
+        self.assertTrue(self.session.cmd_input({"value": None, "request": "req-1"})["ok"])
+        self.session._kc.input.assert_called_once_with("")
+
+    def test_interrupted_cell_closes_its_open_prompt(self):
+        self.session._running_msgs["run-1"] = {"index": 0, "code_hash": "h", "start_time": 0.0}
+        self._ask("req-1")
+        _drain(self.sse)
+        for state in ("busy", "idle"):
+            self.session._handle_iopub_msg(
+                {
+                    "parent_header": {"msg_id": "run-1"},
+                    "msg_type": "status",
+                    "content": {"execution_state": state},
+                }
+            )
+        self.assertIn({"type": "input_done", "request": "req-1"}, self.events)
+        self.assertEqual([{"request": "req-1", "done": True}], self._sse("stdin"))
+        self.assertFalse(self.session.cmd_input({"value": "x", "request": "req-1"})["ok"])
+        self.session._kc.input.assert_not_called()
+
+    def test_preview_opened_after_the_request_still_gets_it(self):
+        httpd = server.start_http_server(self.session)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        self._ask("req-1")
+        conn = http.client.HTTPConnection("127.0.0.1", self.session.port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request("GET", f"/events?token={self.session.token}")
+        resp = conn.getresponse()
+        previous = ""
+        while previous != "event: stdin\n":
+            previous = resp.readline().decode("utf-8")
+            self.assertTrue(previous, "stream ended without a stdin event")
+        data = json.loads(resp.readline().decode("utf-8").removeprefix("data: "))
+        self.assertEqual({"request": "req-1", "prompt": "name? ", "password": False}, data)
+
+
 class TestStdioProtocol(unittest.TestCase):
     def _spawn(self, *args: str):
         server_py = os.path.join(

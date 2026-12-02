@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -260,6 +261,58 @@ class TestRealKernelE2E(unittest.TestCase):
         self.assertLessEqual(len(reports), elapsed / 0.1 + 2)
         assert final is not None
         self.assertEqual(final["outputs"][0]["text"], "".join(f"{i}\n" for i in range(20)))
+
+    def _wait_input_request(self, timeout: float = 20.0) -> dict:
+        def interrupt():
+            self.proc.stdin.write(json.dumps({"id": 0, "type": "interrupt"}) + "\n")
+            self.proc.stdin.flush()
+
+        # A prompt nobody is shown never ends the cell; interrupt it rather than hang.
+        watchdog = threading.Timer(timeout, interrupt)
+        watchdog.start()
+        try:
+            msg: dict = {}
+            while msg.get("type") != "input_request":
+                line = self.proc.stdout.readline()
+                self.assertTrue(line, "unexpected EOF waiting for an input request")
+                msg = json.loads(line)
+                self.events.append(msg)
+                ended = msg.get("type") == "cell_status" and msg.get("status") == "idle"
+                self.assertFalse(ended, "the cell ended without asking Neovim for input")
+            return msg
+        finally:
+            watchdog.cancel()
+
+    def test_input_and_getpass_are_answered_from_neovim(self):
+        kernel_name = os.environ.get("IPYNB_PEEK_E2E_KERNEL", "python3")
+        nb = {
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": {"kernelspec": {"name": kernel_name}},
+            "cells": [{"cell_type": "code", "source": "", "execution_count": None, "outputs": []}],
+        }
+        self.assertTrue(self._send("render", notebook=json.dumps(nb), dir=self.tmpdir.name)["ok"])
+        code = 'name = input("name? ")\nprint("hi", name)'
+        self.assertTrue(self._send("execute", index=0, code=code)["ok"])
+        request = self._wait_input_request()
+        self.assertEqual(("name? ", False), (request["prompt"], request["password"]))
+        self.assertTrue(self._send("input", value="Ada", request=request["request"])["ok"])
+        done, outputs = self._wait_cell_idle(0)
+        self.assertFalse(done["has_error"])
+        assert outputs is not None
+        self.assertEqual("hi Ada\n", outputs["outputs"][0]["text"])
+        self.assertIn({"type": "input_done", "request": request["request"]}, self.events)
+
+        # A canceled prompt answers "", so the cell goes on.
+        code = 'import getpass\nprint(repr(getpass.getpass("pw? ")))'
+        self.assertTrue(self._send("execute", index=0, code=code)["ok"])
+        request = self._wait_input_request()
+        self.assertEqual(("pw? ", True), (request["prompt"], request["password"]))
+        self.assertTrue(self._send("input", value="", request=request["request"])["ok"])
+        done, outputs = self._wait_cell_idle(0)
+        self.assertFalse(done["has_error"])
+        assert outputs is not None
+        self.assertEqual("''\n", outputs["outputs"][0]["text"])
 
     def test_progress_output_is_stored_as_shown(self):
         kernel_name = os.environ.get("IPYNB_PEEK_E2E_KERNEL", "python3")

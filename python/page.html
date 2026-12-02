@@ -76,7 +76,7 @@ es.onopen=es.onerror=e=>dot.classList.toggle("off",e.type<"o");
 on("full",e=>{nb.innerHTML=e.data;(scrollY-L)**2<4&&S()});
 on("cell",e=>{const d=J(e),el=C(d.index);if(el)el.outerHTML=d.html;});
 on("cursor",e=>S(J(e)));
-on("stdin",e=>{const d=J(e);sp.textContent=d.prompt||"Input:";si.type=d.password?"password":"text";si.value="";sf.classList.add("open");si.focus();});
+on("stdin",e=>{const d=J(e);sp.textContent=d.prompt||"Input:";si.type=d.password?"password":"text";si.value="";sf.className=d.done?"":"open";si.focus();});
 on("theme",e=>$("theme").textContent=e.data);
 on("print",()=>print());
 on("shutdown",()=>{es.close();dot&&dot.classList.add("off");});
