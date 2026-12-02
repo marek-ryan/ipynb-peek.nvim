@@ -866,3 +866,47 @@ describe("ipynb matching with identical and deleted cells", function()
     assert_saved({ "# %%", "df.head()", "", "# %%", "plot(df)" }, { { "A", "OUT-A" }, { false } })
   end)
 end)
+
+describe("ipynb cell metadata the marker shows", function()
+  local path, bufnr, original
+
+  before_each(function()
+    path = vim.fn.tempname() .. ".ipynb"
+    local function code(id, metadata)
+      return { id = id, cell_type = "code", metadata = metadata, execution_count = vim.NIL, outputs = {}, source = { id } }
+    end
+    original = ipynb.encode_notebook({
+      cells = {
+        code("c0", { editable = true, deletable = true, tags = {} }),
+        code("c1", { editable = false, tags = { "keep" }, other = 1 }),
+      },
+    })
+    vim.fn.writefile(vim.split(original, "\n", { plain = true }), path, "b")
+    bufnr = vim.api.nvim_create_buf(false, false)
+    vim.api.nvim_set_current_buf(bufnr)
+    ipynb.read_buffer(bufnr, path)
+  end)
+
+  after_each(function()
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+    os.remove(path)
+  end)
+
+  local function save()
+    ipynb.write_buffer(bufnr, path)
+    return table.concat(vim.fn.readfile(path, "b"), "\n")
+  end
+
+  it("keeps editable, deletable and an empty tag list the marker leaves alone", function()
+    assert.is_truthy(original:find('"tags": []', 1, true))
+    assert.are.equal(original, save())
+  end)
+
+  it("writes what an edited marker says", function()
+    vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { '# %% tags=["new"] deletable=false' })
+    vim.api.nvim_buf_set_lines(bufnr, 3, 4, false, { "# %%" })
+    local saved = vim.json.decode(save()).cells
+    assert.are.same({ editable = true, deletable = false, tags = { "new" } }, saved[1].metadata)
+    assert.are.same({ other = 1 }, saved[2].metadata)
+  end)
+end)
