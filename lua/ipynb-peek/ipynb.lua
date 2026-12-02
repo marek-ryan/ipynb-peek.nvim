@@ -516,9 +516,26 @@ local function build_nb_cell(cell, source, prev, used_ids)
   return entry
 end
 
+--- A code cell for the text above the first marker, from its first non-blank
+--- row on; nil when those rows are blank.
+local function lead_cell(lines, parsed)
+  local stop = parsed[1] and parsed[1].start_line - 1 or #lines
+  for row = 1, stop do
+    if type(lines[row]) == "string" and lines[row]:find("%S") then
+      return { start_line = row - 1, end_line = stop, cell_type = "code", tags = {}, editable = true, deletable = true }
+    end
+  end
+end
+
+--- The notebook the buffer `lines` save as. The second result is true when
+--- text above the first marker became the first cell.
 function M.from_lines(lines, prev_state)
   prev_state = type(prev_state) == "table" and prev_state or {}
   local parsed = cells.parse_lines(lines)
+  local lead = lead_cell(lines, parsed)
+  if lead then
+    table.insert(parsed, 1, lead)
+  end
 
   local sources = {}
   for i, cell in ipairs(parsed) do
@@ -537,7 +554,7 @@ function M.from_lines(lines, prev_state)
     nbformat_minor = prev_state.nbformat_minor or 5,
     metadata = as_json_object(clone_dict(prev_state.metadata)),
     cells = nb_cells,
-  }
+  }, lead ~= nil
 end
 
 local function is_json_array(t)
@@ -794,7 +811,7 @@ function M.write_buffer(bufnr, path)
   end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local state = vim.b[bufnr].ipynb_state
-  local nb = M.from_lines(lines, state)
+  local nb, lead = M.from_lines(lines, state)
   -- read_buffer shows a notebook without cells as one blank code cell; left blank, it saves as none.
   local only = nb.cells[1]
   if
@@ -821,6 +838,10 @@ function M.write_buffer(bufnr, path)
   end
 
   local _, fresh_state = M.to_lines(nb)
+  -- The buffer has no marker above that text until it is read again.
+  if lead then
+    table.remove(fresh_state.cells, 1)
+  end
   vim.b[bufnr].ipynb_state = fresh_state
   output.resync(bufnr, fresh_state.cells)
   vim.bo[bufnr].modified = false

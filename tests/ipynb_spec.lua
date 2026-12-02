@@ -543,6 +543,32 @@ describe("ipynb output reports after cell edits", function()
     assert.are.equal(original, save())
   end)
 
+  it("saves text above the first marker as a code cell of its own", function()
+    vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "", "import os" })
+    local expected = {
+      { "import os", id = false },
+      { "a = 1", outputs = { "a\n" }, ec = 1, id = "c0" },
+      { "# Title", id = "m0" },
+      { "b = 2", outputs = { "b\n" }, ec = 2, id = "c1" },
+    }
+    assert_cells(save(), expected)
+    report(0, 5, "a5\n")
+    expected[2] = { "a = 1", outputs = { "a5\n" }, ec = 5, id = "c0" }
+    assert_cells(save(), expected)
+    ipynb.read_buffer(bufnr, path)
+    assert.are.same({ "# %%", "import os", "", "# %%", "a = 1" }, vim.api.nvim_buf_get_lines(bufnr, 0, 5, false))
+  end)
+
+  it("adds nothing for blank rows above the first marker", function()
+    vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "", "  " })
+    assert.are.equal(original, save())
+  end)
+
+  it("saves the text of a buffer without markers", function()
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "import os" })
+    assert_cells(save(), { { "import os", id = false } })
+  end)
+
   it("saves over a stored list that holds a non-table entry", function()
     local state = vim.b[bufnr].ipynb_state
     state.cells[2] = vim.NIL
