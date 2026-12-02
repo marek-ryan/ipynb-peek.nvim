@@ -197,6 +197,7 @@ end
 --- Lines of a stream's {text}. When it only grew since an {earlier} part,
 --- that part's ended lines are taken over: escapes other than OSC never span
 --- a newline, so text added after one leaves the lines above it as they were.
+--- Escapes alone after the last newline make no line of their own.
 local function add_stream(out, text, hl, earlier)
   local from, old = 1, earlier and earlier.stream
   if
@@ -207,11 +208,17 @@ local function add_stream(out, text, hl, earlier)
     and text:sub(1, #old) == old
   then
     from = old:match("^.*\n()") or 1
-    for i = 1, #earlier.lines - (from > #old and 0 or 1) do
-      out[i] = earlier.lines[i]
-    end
   end
-  add_text(out, text:sub(from), hl)
+  if from == 1 then
+    add_text(out, text, hl)
+    return
+  end
+  for i = 1, #earlier.lines - (strip_ansi(old:sub(from)) == "" and 0 or 1) do
+    out[i] = earlier.lines[i]
+  end
+  if strip_ansi(text:sub(from)) ~= "" then
+    add_text(out, text:sub(from), hl)
+  end
 end
 
 --- Markdown as text, with heading lines and fenced code picked out.

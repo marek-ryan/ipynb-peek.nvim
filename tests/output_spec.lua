@@ -157,6 +157,24 @@ describe("output.format_outputs", function()
     assert.are.equal("IpynbPeekOutputStderr", other[1].lines[1][2])
   end)
 
+  it("takes over a stream's lines when a report ends in escapes after a newline", function()
+    local runs = {
+      { "Collecting numpy\n  Downloading numpy.whl\n\27[?25l", "   50%\r  100%\n", "\27[?25hInstalled numpy\n" },
+      { "a\n", "\27[0m" },
+      { "done\n", "\27[?25h", "\27[0m\n" },
+    }
+    for _, chunks in ipairs(runs) do
+      local text, previous = "", nil
+      for _, chunk in ipairs(chunks) do
+        text = text .. chunk
+        local outputs = { stream(text) }
+        local parts = output.format_outputs(outputs, previous)
+        assert.are.same(output.format_outputs(outputs), parts)
+        previous = parts
+      end
+    end
+  end)
+
   it("picks markdown, then an image, then text/plain, then a placeholder", function()
     local function data(d)
       return { output_type = "display_data", metadata = {}, data = d }
