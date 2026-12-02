@@ -875,5 +875,44 @@ class TestMalformedInput(unittest.TestCase):
                     pass
 
 
+class _SilentKernel:
+    """Stands in for both manager and client of a live kernel that never replies."""
+
+    def __init__(self):
+        self.sent: list[str] = []
+
+    def is_alive(self):
+        return True
+
+    def execute(self, code, **_kwargs):
+        self.sent.append(code)
+        return f"msg-{len(self.sent)}"
+
+
+class TestVariables(unittest.TestCase):
+    def setUp(self):
+        self.session = server.NotebookSession(emit_fn=lambda _e: None)
+        self.kernel = _SilentKernel()
+        self.session._km = self.session._kc = self.kernel
+
+    def tearDown(self):
+        self.session.close()
+
+    def test_busy_kernel_is_reported_at_once(self):
+        self.session._running_msgs["run"] = {"index": 0, "code_hash": "h", "start_time": 0.0}
+        started = time.monotonic()
+        resp = self.session.dispatch({"type": "variables"})
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertFalse(resp["ok"])
+        self.assertIn("busy", resp["error"])
+        self.assertEqual(self.kernel.sent, [])
+
+    def test_unanswered_request_is_an_error_not_an_empty_list(self):
+        with mock.patch.object(server, "INSPECT_TIMEOUT", 0.2, create=True):
+            resp = self.session.dispatch({"type": "variables"})
+        self.assertFalse(resp["ok"])
+        self.assertIn("did not answer", resp["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
