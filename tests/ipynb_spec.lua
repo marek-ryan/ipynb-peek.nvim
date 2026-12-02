@@ -997,3 +997,22 @@ describe("ipynb matching with an emptied cell above an empty one", function()
     assert.are.same({}, saved[3].outputs)
   end)
 end)
+
+describe("ipynb files that cannot be written", function()
+  it("opens them 'readonly', like Vim opens other files", function()
+    local path = vim.fn.tempname() .. ".ipynb"
+    vim.fn.writefile(vim.split(ipynb.encode_notebook({ cells = {} }), "\n", { plain = true }), path, "b")
+    local function opened_readonly()
+      local bufnr = vim.api.nvim_create_buf(false, false)
+      ipynb.read_buffer(bufnr, path)
+      local readonly = vim.bo[bufnr].readonly
+      vim.api.nvim_buf_delete(bufnr, { force = true })
+      return readonly
+    end
+    vim.fn.setfperm(path, "r--r--r--")
+    assert.is_true(opened_readonly())
+    vim.fn.setfperm(path, "rw-r--r--")
+    assert.is_false(opened_readonly())
+    os.remove(path)
+  end)
+end)
