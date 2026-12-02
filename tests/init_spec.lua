@@ -296,6 +296,25 @@ describe("M.run_cell_and_advance", function()
     assert.is_truthy(notifications[#notifications]:find("not a code cell", 1, true))
   end)
 
+  it("says what a restart did to the kernel and to running cells", function()
+    make_buffer(mixed, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    requests = {}
+
+    M.restart_kernel()
+    assert.are.equal("restart", requests[1].cmd)
+    requests[1].cb({ ok = true, started = true, stopped = {} })
+    assert.are.equal("[ipynb-peek] kernel restarted", notifications[#notifications])
+
+    M.restart_kernel()
+    requests[2].cb({ ok = true, started = false, error = "no kernel", stopped = { 1 } })
+    assert.are.equal(
+      "[ipynb-peek] kernel stopped; it starts on the next run (no kernel); cell 2 did not complete",
+      notifications[#notifications]
+    )
+  end)
+
   it("moves the current window when the notebook shows in a split", function()
     local bufnr = make_buffer(mixed, vim.fn.tempname() .. ".ipynb")
     vim.cmd("split")

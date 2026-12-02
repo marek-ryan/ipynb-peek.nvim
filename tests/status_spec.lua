@@ -74,3 +74,18 @@ describe("status.virt_text_for", function()
     assert.are.equal("  [1]  ⚠ stale (edited)", text)
   end)
 end)
+
+describe("an aborted run", function()
+  it("shows as not completed, with no success mark or count", function()
+    local info = { status = "idle", execution_count = 4, aborted = true }
+    assert.are.same({ sign_text = "!", hl_group = "DiagnosticWarn" }, status.icon_for(info, nil))
+    assert.are.equal("  not completed", status.virt_text_for(info, nil))
+  end)
+end)
+
+describe("statusline.format", function()
+  it("shows a kernel that is starting", function()
+    local statusline = require("ipynb-peek.statusline")
+    assert.are.equal("◌ python3 (starting)", statusline.format({ active = true, name = "python3", starting = true }))
+  end)
+end)

@@ -750,12 +750,40 @@ class TestLiveOutputs(unittest.TestCase):
         self._print("m1", "a\n")
         self._tick(server.LIVE_OUTPUTS_INTERVAL)
         self._print("m1", "b\n")
-        self.session.cmd_restart({})
+        with mock.patch.object(self.session, "_ensure_kernel"):
+            self.session.cmd_restart({})
         self._tick(10)
         reported = self._reported(0)
         self.assertEqual(len(reported), 2)
         self.assertEqual(reported[-1]["outputs"], self.session.cells[0]["outputs"])
         self.assertEqual(reported[-1]["outputs"][0]["text"], "a\nb\n")
+
+    def test_restart_marks_cut_and_queued_runs_aborted_and_starts_a_kernel(self):
+        self._start("m1", 0, 2)
+        self._print("m1", "slow 1\n")
+        self.session._running_msgs["m2"] = {"index": 1, "code_hash": "h", "start_time": 0.0}
+        with mock.patch.object(self.session, "_ensure_kernel") as ensure:
+            reply = self.session.cmd_restart({})
+        ensure.assert_called_once_with()
+        self.assertEqual(reply, {"ok": True, "stopped": [0, 1], "started": True})
+        cut = self._reported(0)[-1]
+        self.assertIsNone(cut["execution_count"])
+        self.assertEqual(cut["outputs"][0]["text"], "slow 1\n")
+        statuses = [e for e in self.events if e.get("type") == "cells_status"][-1]["cells"]
+        self.assertEqual([s.get("aborted") for s in statuses], [True, True])
+        self.assertEqual([s["execution_count"] for s in statuses], [None, None])
+
+    def test_restart_says_when_the_new_kernel_does_not_start(self):
+        with mock.patch.object(self.session, "_ensure_kernel", side_effect=RuntimeError("no kernel")):
+            reply = self.session.cmd_restart({})
+        self.assertEqual(reply, {"ok": True, "stopped": [], "started": False, "error": "no kernel"})
+
+    def test_a_stopped_kernels_loop_leaves_the_next_kernel_alone(self):
+        old_km, new_km = mock.Mock(), mock.Mock()
+        self.session._km, self.session._kc = new_km, mock.Mock()
+        self.session._handle_kernel_death(old_km)
+        self.assertIs(self.session._km, new_km)
+        new_km.shutdown_kernel.assert_not_called()
 
     def test_kernel_death_reports_a_pending_handle_update_in_a_finished_cell(self):
         shown = {"data": {"text/plain": "0"}, "metadata": {}, "transient": {"display_id": "d1"}}
