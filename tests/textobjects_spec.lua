@@ -121,3 +121,79 @@ describe("runtime", function()
     assert.are.equal(2, rt:stale_count())
   end)
 end)
+
+describe("error and stale jumps before a session", function()
+  local ipynb = require("ipynb-peek.ipynb")
+  local orig_notify = vim.notify
+  local messages
+
+  local function code(id, source, outputs)
+    return {
+      id = id,
+      cell_type = "code",
+      metadata = vim.empty_dict(),
+      execution_count = vim.NIL,
+      outputs = outputs,
+      source = source,
+    }
+  end
+
+  local function open_notebook()
+    local path = vim.fn.tempname() .. ".ipynb"
+    local text = ipynb.encode_notebook({
+      nbformat = 4,
+      nbformat_minor = 5,
+      metadata = vim.empty_dict(),
+      cells = {
+        code("c1", { "a = 1" }, {}),
+        code("c2", { "1 / 0" }, {
+          {
+            output_type = "error",
+            ename = "ZeroDivisionError",
+            evalue = "division by zero",
+            traceback = { "ZeroDivisionError: division by zero" },
+          },
+        }),
+        code("c3", { "b = 2" }, { { output_type = "stream", name = "stdout", text = "ok\n" } }),
+      },
+    })
+    vim.fn.writefile(vim.split(text, "\n", { plain = true }), path, "b")
+    local bufnr = vim.api.nvim_create_buf(false, false)
+    vim.api.nvim_buf_set_name(bufnr, path)
+    vim.api.nvim_set_current_buf(bufnr)
+    ipynb.read_buffer(bufnr, path)
+    return bufnr
+  end
+
+  before_each(function()
+    messages = {}
+    vim.notify = function(msg)
+      messages[#messages + 1] = msg
+    end
+  end)
+
+  after_each(function()
+    vim.notify = orig_notify
+    vim.cmd("silent! %bwipeout!")
+  end)
+
+  it("jumps to a cell whose saved outputs hold an error", function()
+    local parsed = cells.parse(open_notebook())
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    textobjects.jump_error("next")
+    assert.are.equal(parsed[2].start_line, vim.fn.line("."))
+    textobjects.jump_error("next")
+    assert.are.same({ "[ipynb-peek] no next cell with an error" }, messages)
+    vim.api.nvim_win_set_cursor(0, { parsed[3].start_line, 0 })
+    textobjects.jump_error("prev")
+    assert.are.equal(parsed[2].start_line, vim.fn.line("."))
+  end)
+
+  it("says nothing has run yet when asked for a stale cell", function()
+    open_notebook()
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    textobjects.jump_stale("next")
+    assert.are.same({ "[ipynb-peek] no stale cell: nothing has run yet" }, messages)
+    assert.are.equal(1, vim.fn.line("."))
+  end)
+end)
