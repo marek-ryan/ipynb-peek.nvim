@@ -105,6 +105,21 @@ local function make_buffer(lines, name)
   return bufnr
 end
 
+describe("M.setup", function()
+  it("maps no keys with keymaps = false", function()
+    local defaults = vim.deepcopy(M.config.keymaps)
+    local ok, err = pcall(M.setup, { keymaps = false })
+    local bufnr = make_buffer({ "# %%", "1" }, vim.fn.tempname() .. ".ipynb")
+    vim.api.nvim_exec_autocmds("BufEnter", { buffer = bufnr })
+    local mapped = vim.tbl_filter(function(lhs)
+      return not vim.tbl_isempty(vim.fn.maparg(lhs, "n", false, true))
+    end, vim.tbl_values(defaults))
+    M.setup({ keymaps = defaults })
+    assert.is_true(ok, err)
+    assert.are.same({}, mapped)
+  end)
+end)
+
 describe("M.jump_to_next_cell / M.jump_to_previous_cell", function()
   local lines = { "# %%", "1", "", "# %%", "2", "", "# %%", "3", "", "# %%", "4" }
 
