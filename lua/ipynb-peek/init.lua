@@ -1329,7 +1329,12 @@ local function ask_input(sess, request)
     if sess.input_request == request then
       sess.input_request = nil
       sess.client:request("input", { value = value or "", request = request.request })
-    elseif sess.input_request then
+      return
+    end
+    if value ~= nil then
+      say(sess, "input was answered elsewhere; this answer was not sent", vim.log.levels.WARN)
+    end
+    if sess.input_request then
       ask_input(sess, sess.input_request)
     end
   end

@@ -114,4 +114,18 @@ describe("kernel input requests", function()
     prompts[2].answer("36")
     assert.are.same({ { value = "36", request = "r2" } }, answers())
   end)
+
+  it("says so when an answer comes after the request was answered elsewhere", function()
+    local orig_notify, notified = vim.notify, {}
+    vim.notify = function(msg)
+      table.insert(notified, msg)
+    end
+    last_start_opts.on_event({ type = "input_request", request = "r1", prompt = "name? ", password = false })
+    last_start_opts.on_event({ type = "input_done", request = "r1" })
+    prompts[1].answer("late")
+    vim.notify = orig_notify
+    assert.are.same({}, answers())
+    assert.are.equal(1, #notified)
+    assert.is_truthy(notified[1]:find("answered elsewhere", 1, true))
+  end)
 end)
