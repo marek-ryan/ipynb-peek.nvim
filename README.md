@@ -65,7 +65,7 @@ require("ipynb-peek").setup({
   startup_timeout_ms = 10000,
   start_on_run = false,      -- a run with no session starts one without the preview (see below)
   new_cell_on_advance = false, -- run and advance on the last cell appends an empty code cell (see below)
-  inline_status = true,      -- sign-column icons (● ✓ ✗ ~) + virtual text ("[2] 0.4s  ⚠ stale (← #1: lr)")
+  inline_status = true,      -- sign-column icons (● ✓ ✗ ! ~) + virtual text ("[2] 0.4s  ⚠ stale (← #1: lr)", "not completed")
   theme = "auto",            -- "nvim": page and code colors from the colorscheme (see below)
   theme_colors = {},         -- theme = "nvim" colors, e.g. { bg = "#1e2127" } for a transparent Normal
   browser = "default",       -- "default" (vim.ui.open), "app" (own window), { "surf" } or { "chromium", "--app={url}" } (custom command), or false (headless/SSH)
@@ -89,7 +89,7 @@ require("ipynb-peek").setup({
     edge = false,            -- { text, hl_group } or function(info) closing every row on the right (see below)
     margin = 0,              -- columns left free at the right of every block (see below)
   },
-  keymaps = {
+  keymaps = {                -- false to disable all; set one to false to drop it
     open = "<leader>jo",
     start = "<leader>jS",
     close = "<leader>jc",
@@ -113,11 +113,11 @@ require("ipynb-peek").setup({
 
 ### Without the preview
 
-`:IpynbPeekStart` starts the session for the notebook (the server; the kernel follows on the first run) without opening the preview. Cells run as usual: the sign column and virtual text show their status, and outputs are saved with the notebook. `:IpynbPeekOpen` on the running session opens the preview at any time (with `browser = false` it notifies the URL) and keeps the kernel state; `:IpynbPeekClose` stops both.
+`:IpynbPeekStart` starts the session for the notebook (the server; the kernel follows on the first run) without opening the preview. Cells run as usual: the sign column and virtual text show their status, and outputs are saved with the notebook. `:IpynbPeekOpen` on the running session opens the preview at any time (with `browser = false` it notifies the URL) and keeps the kernel state; `:IpynbPeekClose` stops both. `input()` and `getpass` prompts show in Neovim, and in the preview too when it is open; the first answer wins.
 
-With `start_on_run = true`, the first run command (run cell, run and advance, run all, run affected, run slice) on a notebook without a session starts one the same way and runs once the server is up. Runs issued while a session starts wait for it and go out in order. A failed or timed-out start drops them with the error.
+With `start_on_run = true`, the first run command (run cell, run and advance, run all, run affected, run slice) on a notebook without a session starts one the same way and runs once the server is up. Runs issued while a session starts wait for it and go out in order, each with its cell's text as it was when you ran it; a run whose cell was deleted is skipped. A failed or timed-out start drops them with the error.
 
-`:IpynbPeekRunCellAndAdvance` on a markdown or raw cell only moves to the next cell, with or without a session, so one key steps through the notebook. With `new_cell_on_advance = true`, the same command on the last cell appends an empty code cell and moves into it. An empty last cell does not get another one.
+`:IpynbPeekRunCellAndAdvance` on a markdown, raw or empty code cell only moves to the next cell, with or without a session, so one key steps through the notebook. With `new_cell_on_advance = true`, the same command on the last cell appends an empty code cell and moves into it. An empty last cell does not get another one.
 
 ### Preview window
 
@@ -138,7 +138,7 @@ windowrule {
 
 The browser belongs to whichever Neovim started that profile first. A second Neovim's preview opens as a window of that browser and closes with it; while that browser runs, `:IpynbPeekOpen` in the second Neovim does not open another window, so after closing it there, run `:IpynbPeekClose` before reopening.
 
-The launch URL, token included, stays in the browser's command line (`/proc/PID/cmdline`) while the window is open, readable by other local users unless `/proc` is mounted with `hidepid`. The token grants the preview, images under the git root and kernel interrupt/stdin, so avoid `"app"` on shared hosts.
+The launch URL, token included, stays in the browser's command line (`/proc/PID/cmdline`) while the window is open, readable by other local users unless `/proc` is mounted with `hidepid`. The token grants the preview, images under the git root, kernel interrupt and input, and moving the cursor or opening a readable file in Neovim, so avoid `"app"` on shared hosts.
 
 ### Remote (SSH)
 
@@ -161,6 +161,10 @@ With a fixed `port`, the first session gets `port` and each further one the next
 With `browser = "app"` every notebook gets its own preview window. The first uses the profile under `stdpath("state")/ipynb-peek/browser`, the next ones `browser-2`, `browser-3` and so on beside it, all with the same window class. `:IpynbPeekClose` closes only that notebook's window.
 
 While more than one notebook runs, messages from a session (execute errors, server output, a server that exits) start with the notebook's file name. `:checkhealth ipynb-peek` lists the running sessions.
+
+### Files that are not notebooks
+
+A `.ipynb` that cannot be read as a notebook opens as its raw text (filetype `json`) with saving off, and the plugin commands refuse to run on it; fix the file and reload it. `:w >>` and range writes to a `.ipynb` are refused, and a notebook you cannot write opens readonly.
 
 ### Markdown cells in the buffer
 
@@ -228,7 +232,9 @@ With `output.enable`, each code cell's outputs show under its last non-blank
 line as virtual lines behind a `gutter`, `│ ` by default: saved outputs as soon
 as the notebook opens, new ones while a cell runs (see
 [Outputs of a running cell](#outputs-of-a-running-cell)). No session is needed
-to see saved ones, and the buffer text and the saved file never change.
+to see saved ones, and the buffer text and the saved file never change. While you
+type on a blank line below a cell's code in Insert mode, the block stays under
+that line.
 
 - stdout is plain text, stderr is in `IpynbPeekOutputStderr`, and an error is
   its traceback in `IpynbPeekOutputError`, led by `ename: evalue` when the
@@ -271,8 +277,8 @@ to see saved ones, and the buffer text and the saved file never change.
   all of it is markdown) to read, search and yank. The split wraps at word
   boundaries and has no sign, fold or color column and no relative numbers;
   `q` closes it.
-- Blocks follow edits and settle at the cell's new last line after a short
-  pause. A cell shows the outputs a save would write for it: matched by source
+- Blocks move with edits at once and stay under their cell's code.
+  A cell shows the outputs a save would write for it: matched by source
   and position, the way the save matches them.
 - `:IpynbPeekOutput on|off|toggle` switches the blocks for the current notebook.
 - `header` draws a row above each block, such as a labeled rule. It is a
@@ -371,14 +377,14 @@ Neovim gets a cell's outputs while it runs, not only when it finishes: prints, d
 | `:IpynbPeekStart` | `<leader>jS` | Start the session (server and kernel) without the preview |
 | `:IpynbPeekClose` | `<leader>jc` | Stop the notebook's server and kernel cleanly and close its preview |
 | `:IpynbPeekCloseAll` | — | Stop every notebook's session and close their previews |
-| `:IpynbPeekRunCell` | `<leader>jr` | Execute the code cell under the cursor |
+| `:IpynbPeekRunCell` | `<leader>jr` | Execute the code cell under the cursor (an empty cell runs nothing) |
 | `:IpynbPeekRunCellAndAdvance` | `<leader>jn` | Execute current cell and advance to next cell; on a markdown or raw cell only advance |
 | `:IpynbPeekRunAll` | `<leader>jR` | Run all code cells top-to-bottom (skips `tags=["skip-run-all"]`) |
 | `:IpynbPeekRunAffected` | `<leader>ja` | Run current cell plus all transitive downstream dependents |
 | `:IpynbPeekRunSlice` | `<leader>js` | Run the minimal upstream dependency slice for the current cell |
 | `:IpynbPeekDeps` | `<leader>jd` | Inspect upstream producers & downstream consumers (`<CR>` jumps) |
 | `:IpynbPeekAudit` | `<leader>jA` | Audit reproducibility (stale, out-of-order, unrun deps, late defs) |
-| `:IpynbPeekRestartKernel` | `<leader>jK` | Restart the Jupyter kernel |
+| `:IpynbPeekRestartKernel` | `<leader>jK` | Restart the Jupyter kernel and wait for the new one; cells it cut off are marked not completed |
 | `:IpynbPeekInterruptKernel` | `<leader>ji` | Interrupt the running execution |
 | `:IpynbPeekNextCodeCell` | `<leader>jj` | Jump to next code cell (accepts count) |
 | `:IpynbPeekPreviousCodeCell` | `<leader>jk` | Jump to previous code cell (accepts count) |
@@ -387,7 +393,7 @@ Neovim gets a cell's outputs while it runs, not only when it finishes: prints, d
 | `:IpynbPeekOutputOpen` | `<leader>jv` | Open the full output of the cell under the cursor in a split |
 | `:IpynbPeekSync [off\|forward\|both]` | — | Set the scroll sync direction; no argument shows it |
 | `:IpynbPeekOutline` | — | Floating outline of headings & code cells with status/stale icons |
-| `:IpynbPeekVariables` | — | Floating table of kernel variables |
+| `:IpynbPeekVariables` | — | Floating table of kernel variables (not while a cell runs) |
 | `:IpynbPeekSelectKernel` | — | Switch Jupyter kernel via `vim.ui.select` |
 | `:IpynbPeekExport {html\|report\|pdf} [path]` | — | Export standalone HTML/report directly from Python or open print dialog |
 
@@ -410,7 +416,7 @@ require("lualine").setup({
 })
 ```
 
-Displays `● python3 (busy: 2.1s)`, `○ python3 (idle)`, `○ python3 (idle, 2 stale)`, or `◌ python3 (not started)`. A notebook's window shows that notebook's kernel; other windows show the notebook used last.
+Displays `● python3 (busy: 2.1s)`, `○ python3 (idle)`, `○ python3 (idle, 2 stale)`, `◌ python3 (starting)`, or `◌ python3 (not started)`. A notebook's window shows that notebook's kernel; other windows show the notebook used last.
 
 ## Honest Limitations of Static AST Analysis
 
