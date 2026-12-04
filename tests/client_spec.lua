@@ -21,7 +21,7 @@ describe("client.debounce", function()
     assert.are.same({ "new" }, calls)
   end)
 
-  it("does not run work cancelled before its timer fires", function()
+  it("does not run work canceled before its timer fires", function()
     local called = false
     c:debounce("test-cancel", 5, function()
       called = true

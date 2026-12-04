@@ -1,7 +1,7 @@
 local server_start_calls = 0
 local last_start_opts = nil
 local requests = {}
-local cancelled_keys = {}
+local canceled_keys = {}
 -- every server.new() in start order; each keeps its own start opts
 local servers = {}
 
@@ -59,7 +59,7 @@ local client_stub = {
   end,
   debounced_request = function() end,
   cancel_key = function(_, key)
-    table.insert(cancelled_keys, key)
+    table.insert(canceled_keys, key)
   end,
   cancel_all = function() end,
 }
@@ -505,7 +505,7 @@ describe("M.open / M.close regressions", function()
   before_each(function()
     M.close_all()
     requests = {}
-    cancelled_keys = {}
+    canceled_keys = {}
     server_start_calls = 0
     browser_calls = {}
   end)
@@ -914,11 +914,11 @@ describe("M.open / M.close regressions", function()
     M.open()
     last_start_opts.on_ready()
     requests = {}
-    cancelled_keys = {}
+    canceled_keys = {}
 
     vim.api.nvim_win_set_cursor(0, { 2, 0 })
     M.run_affected()
-    assert.are.equal("sync", cancelled_keys[1])
+    assert.are.equal("sync", canceled_keys[1])
     assert.are.equal("sync", requests[1].cmd)
     assert.are.equal("dag_query", requests[2].cmd)
     assert.are.equal("affected", requests[2].fields.kind)
@@ -1311,7 +1311,7 @@ describe("several notebooks", function()
 
   before_each(function()
     M.close_all()
-    requests, cancelled_keys, browser_calls, browser_slots = {}, {}, {}, {}
+    requests, canceled_keys, browser_calls, browser_slots = {}, {}, {}, {}
     server_start_calls = 0
     notifications = {}
     vim.notify = function(msg)
