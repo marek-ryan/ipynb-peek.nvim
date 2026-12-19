@@ -29,14 +29,14 @@ M.config = {
   --- "off": the preview follows the cursor cell. "forward": it follows the cursor
   --- line. "both": also, scrolling or clicking the preview moves the cursor, and a
   --- double click focuses the notebook window (User event IpynbPeekFocus).
-  line_sync = "off",
+  line_sync = "both",
   sync_debounce_ms = 150,
   startup_timeout_ms = 10000,
   --- Run commands with no session running start one without a preview, then run.
   start_on_run = false,
   --- Every notebook runs its own session: server, kernel and preview. Off, one
   --- session runs at a time and a second notebook waits for :IpynbPeekClose.
-  kernel_per_notebook = false,
+  kernel_per_notebook = true,
   --- Run-and-advance on the last cell appends an empty code cell and moves
   --- into it, unless the last cell is itself empty.
   new_cell_on_advance = false,
@@ -59,16 +59,16 @@ M.config = {
   --- Render raw HTML in markdown cells (sanitized) and serve images from anywhere
   --- in the project (the nearest folder holding .git) instead of only the
   --- notebook's folder.
-  preview_html = false,
+  preview_html = true,
   --- Embed local apps (Gradio, IPython IFrame) that a cell run shows, in
   --- sandboxed frames; saved outputs and exports link to them instead.
-  preview_apps = false,
+  preview_apps = true,
   --- Fixed preview port (nil = random). Forward it over SSH with
   --- `ssh -L PORT:127.0.0.1:PORT host` and open the notified URL locally.
   port = nil,
   keymaps = {
     open = "<leader>jo",
-    start = false,
+    start = "<leader>jS",
     close = "<leader>jc",
     run_cell = "<leader>jr",
     run_cell_advance = "<leader>jn",
@@ -82,8 +82,8 @@ M.config = {
     next_cell = "<leader>jj",
     prev_cell = "<leader>jk",
     goto_cell = "<leader>jg",
-    toggle_output = false,
-    open_output = false,
+    toggle_output = "<leader>jt",
+    open_output = "<leader>jv",
   },
   text_objects = {},
   --- Markdown cells as markdown in the buffer (needs the python and markdown parsers).

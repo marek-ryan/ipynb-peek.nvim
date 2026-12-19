@@ -50,7 +50,7 @@ Neovim starts one Python process, the server. The server sends HTML to your brow
 | **Preview** | | |
 | `:IpynbPeekOpen` | `<leader>jo` | Start the server and open the preview |
 | `:IpynbPeekClose` | `<leader>jc` | Stop the server and the kernel |
-| `:IpynbPeekStart` | | Start the kernel without the preview |
+| `:IpynbPeekStart` | `<leader>jS` | Start the kernel without the preview |
 | `:IpynbPeekCloseAll` | | Stop every notebook's server and kernel |
 | `:IpynbPeekSync [off\|forward\|both]` | | Set the scroll sync mode; no argument shows it |
 | **Run** | | |
@@ -60,8 +60,8 @@ Neovim starts one Python process, the server. The server sends HTML to your brow
 | `:IpynbPeekRunAffected` | `<leader>ja` | Run the current cell and all cells that depend on it |
 | `:IpynbPeekRunSlice` | `<leader>js` | Run the current cell and only the cells that it needs |
 | **Outputs** | | |
-| `:IpynbPeekOutput [on\|off\|toggle]` | | Show cell outputs in the buffer |
-| `:IpynbPeekOutputOpen` | | Open the full output of the current cell |
+| `:IpynbPeekOutput [on\|off\|toggle]` | `<leader>jt` | Show cell outputs in the buffer |
+| `:IpynbPeekOutputOpen` | `<leader>jv` | Open the full output of the current cell |
 | **Inspect** | | |
 | `:IpynbPeekDeps` | `<leader>jd` | Show what the cell needs and what uses it |
 | `:IpynbPeekAudit` | `<leader>jA` | Find problems that can change results on a new run |
@@ -97,8 +97,8 @@ require("ipynb-peek").setup({
   app_browser = nil,         -- browser for "app"; nil picks Brave, Chromium or Chrome
   copy_url = false,          -- with browser = false, also copy the preview address
   port = nil,                -- preview port; nil picks a free one
-  preview_html = false,      -- show raw HTML in markdown cells
-  preview_apps = false,      -- show local apps such as Gradio inside the preview
+  preview_html = true,       -- show raw HTML in markdown cells
+  preview_apps = true,       -- show local apps such as Gradio inside the preview
   theme = "auto",            -- "auto" or "nvim" (see Preview colors)
   theme_colors = {},         -- colors for theme = "nvim"
   markdown = {
@@ -111,9 +111,9 @@ require("ipynb-peek").setup({
   cursor_debounce_ms = 50,
   sync_debounce_ms = 150,
   startup_timeout_ms = 10000,
-  line_sync = "off",         -- "off", "forward" or "both" (see Scroll sync)
+  line_sync = "both",        -- "off", "forward" or "both" (see Scroll sync)
   start_on_run = false,      -- a run with no session starts the kernel without the preview
-  kernel_per_notebook = false, -- each notebook gets its own server and kernel
+  kernel_per_notebook = true, -- each notebook gets its own server and kernel
   new_cell_on_advance = false, -- run and advance on the last cell adds a new code cell
   output = {
     enable = false,          -- show outputs under code cells (see Outputs in Neovim)
@@ -129,6 +129,7 @@ require("ipynb-peek").setup({
   },
   keymaps = {                -- false turns off all of these
     open = "<leader>jo",
+    start = "<leader>jS",
     close = "<leader>jc",
     run_cell = "<leader>jr",
     run_cell_advance = "<leader>jn",
@@ -142,9 +143,8 @@ require("ipynb-peek").setup({
     next_cell = "<leader>jj",
     prev_cell = "<leader>jk",
     goto_cell = "<leader>jg",
-    start = false,           -- these three have no key by default
-    toggle_output = false,
-    open_output = false,
+    toggle_output = "<leader>jt",
+    open_output = "<leader>jv",
   },
 })
 ```
@@ -157,10 +157,9 @@ A command of your own can use `{url}`, for example `{ "chromium", "--app={url}" 
 
 ### Scroll sync
 
-By default the preview follows the cell under the cursor.
-
+- `line_sync = "off"`: the preview follows the cell under the cursor.
 - `line_sync = "forward"`: the preview follows the cursor line and keeps it at the same height as in the Neovim window.
-- `line_sync = "both"`: scrolling or clicking in the preview also moves the cursor. A double click on a line focuses the notebook window and fires the `User IpynbPeekFocus` event (`data = { bufnr, cell, line }`), so your config can bring the terminal to the front.
+- `line_sync = "both"` (the default): scrolling or clicking in the preview also moves the cursor. A double click on a line focuses the notebook window and fires the `User IpynbPeekFocus` event (`data = { bufnr, cell, line }`), so your config can bring the terminal to the front.
 
 Markdown cells follow by block (heading, paragraph, list item). Links, buttons and selected text are left alone. `scrolloff` limits how high or low a clicked line can sit in Neovim.
 
@@ -172,9 +171,7 @@ Set `browser = false` and a fixed port such as `port = 8899`. On your own comput
 
 ### Several notebooks
 
-By default one session runs at a time. To start one in another notebook, close the first with `:IpynbPeekClose`.
-
-With `kernel_per_notebook = true`, every notebook gets its own session: its own server, kernel and preview. Several notebooks run at the same time and keep their own variables. Each one is another Python server and kernel in memory.
+By default every notebook gets its own session: its own server, kernel and preview. Several notebooks run at the same time and keep their own variables. Each one is another Python server and kernel in memory. With `kernel_per_notebook = false`, one session runs at a time, and another notebook waits until `:IpynbPeekClose` stops it.
 
 - Commands act on the notebook in the current buffer. `:IpynbPeekClose` stops only that notebook's session. `:IpynbPeekCloseAll` stops all of them.
 - With `start_on_run = true`, a run in a notebook without a session starts its own.
@@ -185,11 +182,11 @@ With `kernel_per_notebook = true`, every notebook gets its own session: its own 
 
 ### HTML in markdown cells
 
-With `preview_html = true`, the preview shows raw HTML in markdown cells and removes scripts and other unsafe parts. Images can then come from anywhere in the project (the folder with `.git`).
+By default the preview shows raw HTML in markdown cells and removes scripts and other unsafe parts. Images can come from anywhere in the project (the folder with `.git`). With `preview_html = false`, HTML shows as text and images come only from the notebook's folder.
 
 ### Apps in the preview
 
-With `preview_apps = true`, a cell that shows a local web app, such as a Gradio demo or an IPython `IFrame`, shows it inside the preview in a sandboxed frame. Only addresses on your own computer (`localhost` or `127.0.0.1`) are allowed. Outputs saved in the notebook and exported pages show a link to the app instead. In recent Chrome, Chromium and Brave a running app keeps its state when the page updates; other browsers reload it.
+By default a cell that shows a local web app, such as a Gradio demo or an IPython `IFrame`, shows it inside the preview in a sandboxed frame. Only addresses on your own computer (`localhost` or `127.0.0.1`) are allowed. Outputs saved in the notebook and exported pages show a link to the app instead. In recent Chrome, Chromium and Brave a running app keeps its state when the page updates; other browsers reload it. With `preview_apps = false`, the preview shows the link too.
 
 ### Preview colors
 

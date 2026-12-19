@@ -551,8 +551,8 @@ describe("line_sync", function()
     return requests[#requests].fields
   end
 
-  it("is off by default: the preview gets the cursor cell only", function()
-    assert.are.same({ index = 0 }, cursor_after_move())
+  it("off: the preview gets the cursor cell only", function()
+    assert.are.same({ index = 0 }, cursor_after_move("off"))
     assert.is_false(last_start_opts.line_sync)
     last_start_opts.on_event({ type = "preview_line", source = "scroll", index = 0, line = 1, ratio = 0.5 })
     assert.are.equal(3, vim.api.nvim_win_get_cursor(0)[1])
@@ -568,7 +568,8 @@ describe("line_sync", function()
     assert.are.equal("preview", requests[#requests].fields.from)
   end)
 
-  it("focuses the notebook window on a double click with both, not by default", function()
+  it("focuses the notebook window on a double click with both, not with off", function()
+    M.config.line_sync = "off"
     local fired = {}
     vim.api.nvim_create_autocmd("User", {
       pattern = "IpynbPeekFocus",
@@ -746,8 +747,8 @@ describe("kernel_per_notebook", function()
     M.config.port = nil
   end)
 
-  it("is off by default: the running session belongs to its notebook only", function()
-    assert.is_false(M.config.kernel_per_notebook)
+  it("off: the running session belongs to its notebook only", function()
+    M.setup({ kernel_per_notebook = false })
     make_buffer({ "# %%", "1" }, vim.fn.tempname() .. ".ipynb")
     M.start()
     last_start_opts.on_ready()
