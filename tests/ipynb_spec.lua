@@ -14,6 +14,11 @@ describe("ipynb pure Lua reader/writer", function()
     assert.is_truthy(encoded:find("\n", 1, true))
   end)
 
+  it("indents one space per level like nbformat", function()
+    local encoded = ipynb.encode_notebook({ cells = {}, metadata = { kernelspec = { name = "python3" } } })
+    assert.is_truthy(encoded:find('\n "metadata": {\n  "kernelspec": {\n   "name": "python3"', 1, true))
+  end)
+
   it("generates unique valid nbformat 4.5 cell ids when missing", function()
     local nb = ipynb.from_lines({ "# %%", "a = 1", "", "# %%", "b = 2" }, {})
     assert.are.equal(2, #nb.cells)
