@@ -593,6 +593,31 @@ describe("line_sync", function()
     assert.are.equal(2, vim.api.nvim_win_get_cursor(0)[1])
     assert.are.same({ bufnr = bufnr, cell = 1, line = 2 }, fired[1])
   end)
+
+  it(":IpynbPeekSync switches the mode for a running preview", function()
+    assert.is_nil(cursor_after_move("forward").follow)
+    vim.cmd("IpynbPeekSync both")
+    assert.are.equal("both", M.config.line_sync)
+    assert.is_true(requests[#requests].fields.follow)
+    vim.cmd("IpynbPeekSync off")
+    assert.are.same({ index = 0 }, requests[#requests].fields)
+
+    local count = #requests
+    M.set_sync("sideways")
+    assert.are.equal("off", M.config.line_sync)
+    assert.are.equal(count, #requests)
+  end)
+
+  it(":IpynbPeekSync says when a preview started without line sync", function()
+    local orig_notify, notes = vim.notify, {}
+    vim.notify = function(msg)
+      table.insert(notes, msg)
+    end
+    cursor_after_move("off")
+    M.set_sync("both")
+    vim.notify = orig_notify
+    assert.is_truthy(notes[#notes]:find("follows cells until reopened", 1, true))
+  end)
 end)
 
 describe("M.start and start_on_run", function()

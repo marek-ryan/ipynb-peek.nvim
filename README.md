@@ -52,6 +52,7 @@ Neovim starts one Python process, the server. The server sends HTML to your brow
 | `:IpynbPeekClose` | `<leader>jc` | Stop the server and the kernel |
 | `:IpynbPeekStart` | | Start the kernel without the preview |
 | `:IpynbPeekCloseAll` | | Stop every notebook's server and kernel |
+| `:IpynbPeekSync [off\|forward\|both]` | | Set the scroll sync mode; no argument shows it |
 | **Run** | | |
 | `:IpynbPeekRunCell` | `<leader>jr` | Run the current cell |
 | `:IpynbPeekRunCellAndAdvance` | `<leader>jn` | Run the current cell and go to the next cell |
@@ -161,7 +162,9 @@ By default the preview follows the cell under the cursor.
 - `line_sync = "forward"`: the preview follows the cursor line and keeps it at the same height as in the Neovim window.
 - `line_sync = "both"`: scrolling or clicking in the preview also moves the cursor. A double click on a line focuses the notebook window and fires the `User IpynbPeekFocus` event (`data = { bufnr, cell, line }`), so your config can bring the terminal to the front.
 
-Markdown cells follow by block (heading, paragraph, list item). Links, buttons and selected text are left alone. `scrolloff` limits how high or low a clicked line can sit in Neovim. The setting is read when the preview opens.
+Markdown cells follow by block (heading, paragraph, list item). Links, buttons and selected text are left alone. `scrolloff` limits how high or low a clicked line can sit in Neovim.
+
+`:IpynbPeekSync off|forward|both` switches the mode for every open preview; with no argument it shows the mode. A preview opened with `line_sync = "off"` has no line anchors, so it keeps following cells until you reopen it.
 
 ### Over SSH
 

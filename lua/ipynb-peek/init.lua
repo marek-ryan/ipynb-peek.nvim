@@ -171,6 +171,8 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
   end,
 })
 
+local sync_modes = { off = true, forward = true, both = true }
+
 local function sync_mode()
   local mode = M.config.line_sync
   return (mode == "forward" or mode == "both") and mode or "off"
@@ -1223,7 +1225,8 @@ local function cursor_fields(bufnr, win)
   local ratio = math.floor((view[1] - 0.5) / view[2] * 1000 + 0.5) / 1000
   local fields = { index = index, line = line, lines = lines, ratio = ratio }
   fields.follow = mode == "both" or nil
-  return fields, table.concat({ index, line, lines, ratio }, ":")
+  -- the mode is part of the key, so a new mode goes out with an unmoved cursor
+  return fields, table.concat({ index, line, lines, ratio, mode }, ":")
 end
 
 --- `from = "preview"` marks a move the preview asked for: the page marks the line
@@ -1576,7 +1579,7 @@ vim.api.nvim_create_autocmd({ "BufEnter", "BufWinEnter" }, {
 local function register_session_autocmds(sess)
   local bufnr = sess.bufnr
   vim.api.nvim_clear_autocmds({ group = aug, buffer = bufnr })
-  local line_sync = sync_mode() ~= "off"
+  local line_sync = sess.line_sync
   -- line sync sends while the cursor moves; cell sync waits for it to settle
   local schedule = line_sync and sess.client.throttle or sess.client.debounce
 
@@ -1648,6 +1651,8 @@ function start_session(bufnr)
   end
   sess.server = server.new()
   sess.client = client.new(sess.server)
+  -- the page gets its line anchors and sync script only when this is set
+  sess.line_sync = sync_mode() ~= "off"
 
   local function fail_open(message)
     -- named before the close, while this session still counts
@@ -1683,7 +1688,7 @@ function start_session(bufnr)
     server_script = M.config.server_script,
     python = M.config.python,
     preview_html = M.config.preview_html,
-    line_sync = sync_mode() ~= "off",
+    line_sync = sess.line_sync,
     preview_apps = M.config.preview_apps,
     live_outputs = M.config.output.enable,
     port = slot_port(sess),
@@ -1857,6 +1862,44 @@ end, {
   nargs = "*",
   complete = function(_, line)
     return #vim.split(line, "%s+") <= 2 and { "html", "report", "pdf" } or {}
+  end,
+})
+--- Sets the scroll sync mode ("off", "forward" or "both"); no argument shows it.
+--- A preview started with line sync off follows cells until it is reopened.
+function M.set_sync(mode)
+  if mode == nil or mode == "" then
+    vim.notify("[ipynb-peek] sync: " .. sync_mode())
+    return
+  end
+  if not sync_modes[mode] then
+    vim.notify("[ipynb-peek] sync must be off, forward or both", vim.log.levels.ERROR)
+    return
+  end
+  M.config.line_sync = mode
+  local cell_only = {}
+  for _, sess in ipairs(session.list()) do
+    if mode ~= "off" and not sess.line_sync then
+      table.insert(cell_only, vim.fn.fnamemodify(vim.api.nvim_buf_get_name(sess.bufnr), ":t"))
+    end
+    local win = is_live(sess) and notebook_win(sess.bufnr)
+    if win then
+      send_cursor(sess, win)
+    end
+  end
+  if #cell_only > 0 then
+    vim.notify(
+      "[ipynb-peek] started with line_sync off, follows cells until reopened: " .. table.concat(cell_only, ", "),
+      vim.log.levels.WARN
+    )
+  end
+end
+
+vim.api.nvim_create_user_command("IpynbPeekSync", function(opts)
+  M.set_sync(opts.args)
+end, {
+  nargs = "?",
+  complete = function()
+    return { "off", "forward", "both" }
   end,
 })
 vim.api.nvim_create_user_command("IpynbPeekGotoCell", function(opts)
