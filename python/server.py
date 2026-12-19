@@ -305,7 +305,8 @@ def _page_csp(nonce: str, apps: bool = False) -> str:
     return (
         f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: http: https:; connect-src 'self'; object-src 'none'; "
-        f"base-uri 'none'; frame-src {frame_src}; form-action 'self'"
+        f"base-uri 'none'; frame-src {frame_src}; frame-ancestors 'none'; "
+        "form-action 'self'"
     )
 
 

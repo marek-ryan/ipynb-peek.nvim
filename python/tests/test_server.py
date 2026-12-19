@@ -281,6 +281,8 @@ class TestHTTPAndSecurity(unittest.TestCase):
     def test_preview_apps_embeds_frames_from_kernel_outputs_only(self):
         _, _, headers = self._req("GET", f"/?token={self.token}")
         self.assertIn("frame-src 'none'", headers["Content-Security-Policy"])
+        # no other page may frame the preview, so it cannot be clickjacked
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
 
         self.session.preview_apps = True
         frame = '<iframe src="http://127.0.0.1:7860/" width="100%" height="500"></iframe>'
