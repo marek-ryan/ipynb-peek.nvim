@@ -1180,6 +1180,19 @@ local function refresh_all_statuses(sess)
   apply_cells_status(sess, list)
 end
 
+-- A statuscolumn that caches signs (snacks.statuscolumn keeps them for 50 ms) draws a
+-- sign that changed right after a redraw with its old look, and nothing redraws the
+-- line again. Setting the marks once more after the cache turns over fixes that.
+local STATUS_REPAINT_MS = 120
+
+local function repaint_statuses_later(sess)
+  sess.client:debounce("status_repaint", STATUS_REPAINT_MS, function()
+    if sess:is_current() and vim.api.nvim_buf_is_valid(sess.bufnr) then
+      refresh_all_statuses(sess)
+    end
+  end)
+end
+
 local function open_file_at(path, line)
   if type(path) ~= "string" or vim.fn.filereadable(path) ~= 1 then
     vim.notify("[ipynb-peek] can't open " .. tostring(path), vim.log.levels.WARN)
@@ -1347,6 +1360,7 @@ local function take_cell_status(sess, decoded)
   local was_busy = sess.runtime:is_busy(decoded.index)
   sess.runtime:set_cell(decoded)
   apply_cell_status(sess, decoded)
+  repaint_statuses_later(sess)
   if sess.runtime:is_busy(decoded.index) ~= was_busy then
     output.running_changed(sess.bufnr)
   end
@@ -1423,11 +1437,13 @@ local function handle_event(sess, decoded)
   elseif etype == "dag_status" then
     sess.runtime:set_stale(decoded.stale or {})
     refresh_all_statuses(sess)
+    repaint_statuses_later(sess)
   elseif etype == "cell_status" and type(decoded.index) == "number" then
     take_cell_status(sess, decoded)
   elseif etype == "cells_status" and type(decoded.cells) == "table" then
     sess.runtime:set_all(decoded.cells)
     apply_cells_status(sess, decoded.cells)
+    repaint_statuses_later(sess)
     output.running_changed(bufnr)
     -- the remapping sync's own list: reports after it carry the new indices
     if sess.remaps[1] and sess.remaps[1].cells == #decoded.cells then
