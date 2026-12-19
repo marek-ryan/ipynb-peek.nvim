@@ -116,6 +116,22 @@ describe("cells.parse", function()
     cells.invalidate(bufnr)
     assert.is_false(rawequal(updated, cells.parse(bufnr)))
   end)
+
+  it("keeps one snapshot per buffer, so two buffers do not evict each other", function()
+    local a = make_buffer({ "# %%", "1" })
+    local b = make_buffer({ "# %%", "2", "# %%", "3" })
+    local parsed_a = cells.parse(a)
+    local parsed_b = cells.parse(b)
+    assert.is_true(rawequal(parsed_a, cells.parse(a)))
+    assert.is_true(rawequal(parsed_b, cells.parse(b)))
+
+    cells.invalidate(a)
+    assert.is_false(rawequal(parsed_a, cells.parse(a)))
+    assert.is_true(rawequal(parsed_b, cells.parse(b)))
+
+    cells.invalidate()
+    assert.is_false(rawequal(parsed_b, cells.parse(b)))
+  end)
 end)
 
 describe("cells navigation helpers", function()
