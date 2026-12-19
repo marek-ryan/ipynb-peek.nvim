@@ -667,6 +667,17 @@ describe("M.start and start_on_run", function()
     assert.are.equal(1, server_start_calls)
   end)
 
+  it("shows the URL again on a second open with browser = false", function()
+    M.config.browser = false
+    make_buffer({ "# %%", "x = 1" }, vim.fn.tempname() .. ".ipynb")
+    M.open()
+    last_start_opts.on_ready()
+    M.open()
+    M.config.browser = "default"
+    assert.are.same({ { server_stub.url, false }, { server_stub.url, false } }, browser_calls)
+    assert.are.equal(1, server_start_calls)
+  end)
+
   it("starts the session on the first run and sends queued runs behind the render", function()
     M.config.start_on_run = true
     make_buffer({ "# %%", "x = 1", "# %%", "y = x + 1" }, vim.fn.tempname() .. ".ipynb")

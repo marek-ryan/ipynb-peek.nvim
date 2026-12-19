@@ -1748,13 +1748,14 @@ function M.open()
   end
   if session.owns(bufnr) then
     local sess = session.get(bufnr)
-    if sess.preview_on_ready or (sess.preview_open and M.config.browser ~= "app") then
+    -- "app" brings back a closed window, false shows and copies the URL again
+    local reopens = M.config.browser == "app" or M.config.browser == false
+    if sess.preview_on_ready or (sess.preview_open and not reopens) then
       vim.notify(
         "[ipynb-peek] preview already open for this notebook - :IpynbPeekClose first",
         vim.log.levels.WARN
       )
     elseif sess:is_active() then
-      -- with browser = "app" this brings back a closed preview window
       sess.preview_open = true
       browser.open(sess.server.url, M.config.browser, M.config, sess.slot)
     else

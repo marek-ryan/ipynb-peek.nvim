@@ -167,7 +167,7 @@ Markdown cells follow by block (heading, paragraph, list item). Links, buttons a
 
 ### Over SSH
 
-Set `browser = false` and a fixed port such as `port = 8899`. On your own computer, run `ssh -L 8899:127.0.0.1:8899 host`. Then open the address that Neovim shows. With `copy_url = true`, the address also goes to your clipboard.
+Set `browser = false` and a fixed port such as `port = 8899`. On your own computer, run `ssh -L 8899:127.0.0.1:8899 host`. Then open the address that Neovim shows. With `copy_url = true`, the address also goes to your clipboard. `:IpynbPeekOpen` on a running preview shows it again.
 
 ### Several notebooks
 
