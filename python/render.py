@@ -166,20 +166,18 @@ _VOID_TAGS: frozenset[str] = frozenset({"br", "col", "hr", "img"})
 _ALLOWED_ATTRS: frozenset[str] = frozenset(
     {
         "align", "alt", "border", "class", "colspan", "dir", "display", "height",
-        "href", "id", "rel", "rowspan", "scope", "src", "target", "title",
-        "valign", "width", "xmlns",
+        "href", "id", "rowspan", "scope", "src", "style", "title", "valign", "width",
+        "xmlns",
     }
 )
 _URL_ATTRS: frozenset[str] = frozenset({"href", "src"})
 _SAFE_DATA_IMAGE_RE = re.compile(
     r"^data:image/(png|jpeg|jpg|gif|webp|bmp|svg\+xml)\s*;", re.IGNORECASE
 )
-# Raw HTML in markdown cells also keeps inline styles; external links always
-# open in a new tab, so author targets are dropped.
-_MARKDOWN_ATTRS: frozenset[str] = (_ALLOWED_ATTRS - {"rel", "target"}) | {"style"}
-# Ids and classes from markdown are namespaced so they never match the page's
-# own elements, selectors or script lookups.
+# Untrusted ids and classes are namespaced so they never match the page's own
+# elements, selectors or script lookups; pandas tables keep their class.
 _USER_PREFIX = "user-content-"
+_SHARED_CLASSES: frozenset[str] = frozenset({"dataframe"})
 # Inline styles keep layout and color only: no positioning, no url(), no expressions.
 _SAFE_CSS_PROPS: frozenset[str] = frozenset(
     {
@@ -303,38 +301,33 @@ def _namespace_attr(name: str, value: str) -> str:
     if name == "id":
         return _USER_PREFIX + value.strip() if value.strip() else ""
     if name == "class":
-        return " ".join(_USER_PREFIX + c for c in value.split())
+        return " ".join(c if c in _SHARED_CLASSES else _USER_PREFIX + c for c in value.split())
     if name == "href" and value.startswith("#") and len(value) > 1:
         return "#" + _USER_PREFIX + value[1:]
     return value
 
 
 def _format_safe_attrs(
-    tag: str,
-    attrs: list[tuple[str, str | None]],
-    *,
-    markdown: bool = False,
-    asset_token: str | None = None,
+    tag: str, attrs: list[tuple[str, str | None]], asset_token: str | None = None
 ) -> str:
-    allowed = _MARKDOWN_ATTRS if markdown else _ALLOWED_ATTRS
+    """External links always open in a new tab, so author targets are dropped."""
     safe_attrs: list[str] = []
     external_link = False
     for name, value in attrs:
         aname = name.lower()
-        if aname.startswith("on") or aname not in allowed:
+        if aname.startswith("on") or aname not in _ALLOWED_ATTRS:
             continue
         val = value or ""
         allow_img = tag == "img" and aname == "src"
         if aname in _URL_ATTRS and not _is_safe_url(val, allow_data_image=allow_img):
             continue
-        if markdown:
-            val = _sanitize_style(val) if aname == "style" else _namespace_attr(aname, val)
-            if not val and aname in ("class", "id", "style"):
-                continue
-            if allow_img and asset_token is not None:
-                val = _rewrite_asset_url(val, asset_token)
-            if tag == "a" and aname == "href" and not val.startswith("#"):
-                external_link = True
+        val = _sanitize_style(val) if aname == "style" else _namespace_attr(aname, val)
+        if not val and aname in ("class", "id", "style"):
+            continue
+        if allow_img and asset_token is not None:
+            val = _rewrite_asset_url(val, asset_token)
+        if tag == "a" and aname == "href" and not val.startswith("#"):
+            external_link = True
         safe_attrs.append(f' {aname}="{html.escape(val, quote=True)}"')
     if external_link:
         safe_attrs.append(' target="_blank" rel="noopener"')
@@ -342,9 +335,23 @@ def _format_safe_attrs(
 
 
 class _AllowlistSanitizer(HTMLParser):
-    def __init__(self, frames: str = "", own_port: int = 0, frame_key: str = "") -> None:
+    """Unmatched end tags are dropped. open_tags holds the elements still open;
+    the HTML blocks of one markdown cell share it, so markdown between them nests
+    as in Jupyter, and render_markdown closes what is left at the cell end.
+    """
+
+    def __init__(
+        self,
+        open_tags: list[str] | None = None,
+        asset_token: str | None = None,
+        frames: str = "",
+        own_port: int = 0,
+        frame_key: str = "",
+    ) -> None:
         super().__init__(convert_charrefs=False)
         self.out: list[str] = []
+        self.open_tags: list[str] = [] if open_tags is None else open_tags
+        self._asset_token = asset_token
         self._drop_stack: list[str] = []
         self._frames = frames
         self._own_port = own_port
@@ -366,7 +373,9 @@ class _AllowlistSanitizer(HTMLParser):
             return
         if self._drop_stack or t not in _ALLOWED_TAGS:
             return
-        self.out.append(f"<{t}{self._format_attrs(t, attrs)}>")
+        self.out.append(f"<{t}{_format_safe_attrs(t, attrs, self._asset_token)}>")
+        if t not in _VOID_TAGS:
+            self.open_tags.append(t)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
@@ -374,8 +383,7 @@ class _AllowlistSanitizer(HTMLParser):
         if t in _DROP_CONTENT_TAGS or self._drop_stack or t not in _ALLOWED_TAGS:
             return
         self.handle_starttag(t, attrs)
-        if t not in _VOID_TAGS:
-            self.out.append(f"</{t}>")
+        self.handle_endtag(t)
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
@@ -383,8 +391,13 @@ class _AllowlistSanitizer(HTMLParser):
             if self._drop_stack[-1] == t:
                 self._drop_stack.pop()
             return
-        if t in _ALLOWED_TAGS and t not in _VOID_TAGS:
-            self.out.append(f"</{t}>")
+        if t not in self.open_tags:
+            return
+        while True:
+            top = self.open_tags.pop()
+            self.out.append(f"</{top}>")
+            if top == t:
+                return
 
     def handle_data(self, data: str) -> None:
         if not self._drop_stack:
@@ -398,70 +411,28 @@ class _AllowlistSanitizer(HTMLParser):
         if not self._drop_stack:
             self.out.append(f"&#{name};")
 
-    def _format_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> str:
-        return _format_safe_attrs(tag, attrs)
-
-
-class _MarkdownSanitizer(_AllowlistSanitizer):
-    """Raw HTML in markdown cells, with markdown attribute rules.
-
-    Unmatched end tags are dropped. open_tags holds the elements still open and
-    is shared by the HTML blocks of one cell, so markdown between them nests as
-    in Jupyter; render_markdown closes what is left at the cell end.
-    """
-
-    def __init__(self, open_tags: list[str], asset_token: str | None) -> None:
-        super().__init__()
-        self.open_tags = open_tags
-        self._asset_token = asset_token
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        t = tag.lower()
-        if not self._drop_stack and t in _ALLOWED_TAGS and t not in _VOID_TAGS:
-            self.open_tags.append(t)
-        super().handle_starttag(tag, attrs)
-
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self.handle_starttag(tag, attrs)
-        self.handle_endtag(tag)
-
-    def handle_endtag(self, tag: str) -> None:
-        t = tag.lower()
-        if self._drop_stack:
-            super().handle_endtag(tag)
-            return
-        if t not in self.open_tags:
-            return
-        while True:
-            top = self.open_tags.pop()
-            self.out.append(f"</{top}>")
-            if top == t:
-                return
-
-    def _format_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> str:
-        return _format_safe_attrs(tag, attrs, markdown=True, asset_token=self._asset_token)
-
 
 def sanitize_html(
     raw_html: str, *, frames: str = "", own_port: int = 0, frame_key: str = ""
 ) -> str:
     """Sanitize untrusted HTML using an allowlist HTMLParser.
 
-    Iframes are dropped unless frames is "embed" (a sandboxed frame) or "link";
+    Tags come out balanced, and ids, classes and inline styles follow the same
+    rules as raw HTML in markdown cells. Iframes are dropped unless frames is "embed" (a sandboxed frame) or "link";
     either way only http(s) sources on loopback, never on own_port, survive.
     Embedding needs a known own_port; frame_key names the output the frames
     come from.
     """
     if frames == "embed" and own_port <= 0:
         frames = "link"
-    parser = _AllowlistSanitizer(frames, own_port, frame_key)
+    parser = _AllowlistSanitizer(frames=frames, own_port=own_port, frame_key=frame_key)
     parser.feed(raw_html)
     parser.close()
-    return "".join(parser.out)
+    return "".join(parser.out) + _closing_tags(parser.open_tags)
 
 
 def _sanitize_markdown_html(raw_html: str, asset_token: str | None, open_tags: list[str]) -> str:
-    parser = _MarkdownSanitizer(open_tags, asset_token)
+    parser = _AllowlistSanitizer(open_tags, asset_token)
     parser.feed(raw_html)
     # An unterminated tag at the end stays visible as text instead of vanishing.
     tail, parser.rawdata = parser.rawdata, ""

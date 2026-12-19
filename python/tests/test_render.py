@@ -49,6 +49,18 @@ class TestRenderHelpers(unittest.TestCase):
         self.assertIn('src="data:image/png;base64,AAAA"', clean)
         self.assertIn("<table>", clean)
 
+    def test_sanitize_html_namespaces_balances_and_keeps_safe_styles(self):
+        raw = (
+            '<div id="cell-1" class="interrupt-btn dataframe" style="color:red;position:fixed">'
+            '<a href="https://example.com" target="_top">x</a></span></section>'
+        )
+        self.assertEqual(
+            render.sanitize_html(raw),
+            '<div id="user-content-cell-1" class="user-content-interrupt-btn dataframe" '
+            'style="color: red"><a href="https://example.com" target="_blank" rel="noopener">'
+            "x</a></div>",
+        )
+
     def test_output_iframes_embed_only_local_apps(self):
         raw = (
             '<iframe src="http://127.0.0.1:7860/" width="100%" height="500"></iframe>'
