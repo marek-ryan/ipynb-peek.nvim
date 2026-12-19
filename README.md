@@ -1,5 +1,7 @@
 # ipynb-peek.nvim
 
+> Fork of [AmaneKai/ipynb-peek.nvim](https://github.com/AmaneKai/ipynb-peek.nvim). It follows upstream and adds `:IpynbPeekSync`, running sessions in `:checkhealth` and nbformat's 1-space indent on save. Two-way scroll sync, a kernel per notebook, and HTML and apps in the preview are on by default.
+
 Edit and run `.ipynb` notebooks in Neovim, with a live preview in your browser.
 
 The plugin also finds **stale cells**. A cell is stale when its code, or code that it depends on, changed after its last run.
@@ -11,6 +13,22 @@ The plugin also finds **stale cells**. A cell is stale when its code, or code th
 - **Find stale cells.** The plugin reads your Python code without running it.
 - **Run only what you need.** Run one cell, all cells, or the cells that depend on each other.
 - **Stay small.** You do not need Node.js, `jupytext` or other Neovim plugins.
+
+## Screenshots
+
+Markdown and code cells in the buffer, with the output under its cell:
+
+![A notebook in Neovim with a rendered markdown cell and two code cells, one with its output](https://raw.githubusercontent.com/marek-ryan/ipynb-peek.nvim/assets/screenshots/notebook-cells.png)
+
+Table output and a plot drawn inline (through snacks.nvim):
+
+![Table output and an inline plot under their cells](https://raw.githubusercontent.com/marek-ryan/ipynb-peek.nvim/assets/screenshots/notebook-plot.png)
+
+The browser preview next to Neovim, scrolled in sync:
+
+![Neovim on the left and the browser preview on the right, both at the same cell](https://raw.githubusercontent.com/marek-ryan/ipynb-peek.nvim/assets/screenshots/preview-side-by-side.png)
+
+The screenshots are from my own setup. The cell frames and colors come from my Neovim config on top of the plugin's options.
 
 ## Requirements
 
@@ -25,7 +43,7 @@ Optional: `pygments` adds code colors. `latex2mathml` improves math display.
 1. Install the plugin with [lazy.nvim](https://github.com/folke/lazy.nvim):
 
    ```lua
-   { "AmaneKai/ipynb-peek.nvim", opts = {} }
+   { "marek-ryan/ipynb-peek.nvim", opts = {} }
    ```
 
 2. Check your setup with `:checkhealth ipynb-peek`.
